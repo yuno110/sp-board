@@ -80,6 +80,7 @@
 - [x] B-24 첨부 내려받기·지우기와 상세의 첨부 목록 — P-10 · 상태 done · 커밋 dcbd40e · 리뷰 3라운드
 - [x] B-25 조회수 판정 트랜잭션을 READ COMMITTED 로 · 상태 done · 커밋 cadc7a9 · 리뷰 1라운드
 - [x] B-26 정상 경합의 UNIQUE 충돌이 남기는 Hibernate ERROR 를 버린다 · 상태 done · 커밋 112983c
+- [x] B-27 운영 프로파일의 INFO 문턱과 기동 가드 · 상태 done · 커밋 - · 리뷰 1라운드
 - [x] I-06 2차 세 서비스와 Mailpit 의 기동 통합 · 상태 done · 커밋 41b7676 · 리뷰 1라운드
 - [x] I-07 board 의 실 MySQL 동시성과 격리 수준 · 상태 done · 커밋 7dab3bd · 리뷰 1라운드 · 결함 1(조회수 첫 조회 교착)
 - [x] I-08 auth·member 의 실 MySQL 동시성과 콜레이션 · 상태 done · 커밋 0d5ac03 · 리뷰 2라운드
@@ -89,7 +90,7 @@
 - [x] I-12 B-26 뒤 UNIQUE 충돌 로그의 실 MySQL 재측정 · 상태 done · 커밋 2bc10d9 · 리뷰 1라운드
 - [x] I-13 AU-23 뒤 로그인 실패 카운터의 실 MySQL 재측정 · 상태 done · 커밋 df3c72e · 리뷰 2라운드
 - [x] I-14 AU-24 뒤 메일 신뢰성의 SMTP 소켓 경로 재측정 · 상태 done · 커밋 87b953a · 리뷰 1라운드 · 후속 2(교착의 Hibernate 로그 줄을 적는 정본 문구, AccountService javadoc 의 실행기 이름)
-- [x] I-15 AU-25·M-17 뒤 auth·member 의 UNIQUE 충돌 로그 — 필터 전의 기준선과 실 MySQL 재측정 · 상태 done · 커밋 - · 리뷰 1라운드 · 후속 2(§8.1 의 추정 자리와 I-15 정의 문구, 필터·MemberService 주석의 「MySQL 은 재지 않았다」)
+- [x] I-15 AU-25·M-17 뒤 auth·member 의 UNIQUE 충돌 로그 — 필터 전의 기준선과 실 MySQL 재측정 · 상태 done · 커밋 ea21555 · 리뷰 1라운드 · 후속 2(§8.1 의 추정 자리와 I-15 정의 문구, 필터·MemberService 주석의 「MySQL 은 재지 않았다」)
 
 ## 선행 조건
 

@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.LoggerContext;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,6 +43,17 @@ import org.springframework.test.web.servlet.MockMvc;
  * 않는다.
  *
  * <p>AU-11·M-11 이 같은 모양으로 고정했다 — 세 서비스가 같은 운영 설정을 쓴다.
+ *
+ * <p><b>로그 문턱의 기동 가드를 지나 뜬다</b> (sp-docs/plan/phase2-board.md B-27 — AU-26 의 (f)). 그 가드
+ * ({@link LoggingStartupGuard})는 이 컨텍스트에서 테스트 JVM 의 시스템 속성·환경변수·입력 인자를 본다 — 그 JVM 에
+ * 가드 표의 키나 값을 싣는 로그 선택을 주고 돌리면 이 컨텍스트는 뜨지 않는다.
+ *
+ * <p><b>운영 블록의 INFO 문턱에 기대지 않는다</b> (sp-docs/plan/phase2-board.md B-27 — AU-26 의 (g)). 테스트는 한
+ * JVM 의 로거 컨텍스트를 나눠 쓰고 Boot 는 로깅을 한 번 초기화하면 다시 하지 않아, 이 컨텍스트가
+ * {@code logback-spring.xml} 의 운영 블록을 읽는지는 어느 컨텍스트가 먼저 로깅을 초기화했느냐에 달렸다. 문턱의
+ * 판정과 설정 파일의 내용은 {@code InfoThresholdLogFilterTest}·{@code LogbackSpringConfigTest} 가 보고, 운영
+ * 프로파일의 실제 출력은 I-16 이 잰다. 이 컨텍스트가 문턱을 걸었으면 끝날 때 뗀다 — 아래
+ * {@link #공유_로거_컨텍스트에서_문턱을_뗀다()}.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -53,6 +65,22 @@ class ProdProfileTest {
 
 	@Autowired
 	private Environment environment;
+
+	/**
+	 * 끝날 때 공유 로거 컨텍스트에서 운영 블록의 문턱을 뗀다 (sp-docs/plan/phase2-board.md B-27 — AU-26 의 (g)).
+	 * 이 컨텍스트가 먼저 로깅을 초기화했으면 문턱이 공유 컨텍스트에 남아, 뒤 테스트가 TRACE 로 잡으려는 줄이 빈다.
+	 * 문턱이 걸리지 않았으면 뗄 것이 없다.
+	 *
+	 * <p><b>{@code @DirtiesContext} 로는 되지 않는다.</b> 컨텍스트가 닫힐 때 Boot 의 정리({@code cleanUp})는 초기화의
+	 * 표지와 Boot 가 기동 동안 건 막음 필터를 지우지만 설정 파일이 건 TurboFilter 는 떼지 않고, 캐시된 컨텍스트를 다시
+	 * 쓰는 뒤 테스트는 로깅을 다시 초기화하지 않는다 (2026-12-01 spring-boot 3.5.16 의 {@code LogbackLoggingSystem}
+	 * javap). 문턱이 남지 않았는지는 {@code LogbackSpringConfigTest} 의 「남지 않음」 단언이 본다.
+	 */
+	@AfterAll
+	static void 공유_로거_컨텍스트에서_문턱을_뗀다() {
+		LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
+		context.getTurboFilterList().removeIf(InfoThresholdLogFilter.class::isInstance);
+	}
 
 	/**
 	 * {@code /swagger-ui.html} 과 {@code /v3/api-docs} 를 함께 본다. UI 만 꺼도 후자가 열려
@@ -71,19 +99,18 @@ class ProdProfileTest {
 	}
 
 	/**
-	 * SQL 로그는 로컬 프로파일만 ON 이다 (sp-docs/nfr.md §5).
+	 * SQL 로그는 로컬 프로파일만 ON 이다 (sp-docs/nfr.md §5). 바인드 로거의 값 줄은 TRACE 다
+	 * (sp-docs/security.md §1.2). 운영에서 INFO 미만의 출력은 {@code logback-spring.xml} 의 운영
+	 * 블록의 문턱이 막고 (sp-docs/conventions.md §8.2), 두 로거의 고정은 그와 따로 남는다.
 	 *
 	 * <p><b>효과가 아니라 설정값을 단언한다.</b> 루트 수준 기본이 {@code INFO} 라
 	 * {@code logging.level} 블록이 없어도 두 로거는 이미 조용하다 — 로거의 활성 여부를 보는
 	 * 단언은 블록이 사라진 것을 잡지 못한다(실패할 수 없는 단언이다,
-	 * sp-docs/process/review-policy.md §4.1). 블록이 일하는 순간은 루트 수준이 올라갈 때
-	 * ({@code LOGGING_LEVEL_ROOT=DEBUG}) 다.
+	 * sp-docs/process/review-policy.md §4.1). 운영에서는 문턱도 두 로거의 DEBUG·TRACE 줄을 막아,
+	 * 효과로는 블록이 있는지 더욱 갈리지 않는다.
 	 *
-	 * <p><b>board 에는 비밀번호가 없다.</b> 정본이 드는 보안 근거("바인드 파라미터 로그에
-	 * 비밀번호가 평문으로 실린다")는 auth 의 사실이고 board 에 직접 적용되지 않는다 — 계정은
-	 * auth 소유다 (sp-docs/adr/0012). board 의 바인드 파라미터에 실리는 것은 {@code writer_id}·
-	 * 닉네임과 사용자가 쓴 제목·본문이다. 그래도 같은 모양으로 고정한다: 세 서비스가 같은 운영
-	 * 설정을 쓴다 (sp-docs/plan/phase1.md §6 B-09).
+	 * <p><b>board 에는 비밀 컬럼이 없다</b> (sp-docs/security.md §1.2). 그래도 같은 모양으로
+	 * 고정한다: 세 서비스가 같은 운영 설정을 쓴다 (sp-docs/plan/phase1.md §6 B-09).
 	 */
 	@Test
 	@DisplayName("prod 프로파일에서 SQL 로그와 바인드 파라미터 로그가 꺼진다")
