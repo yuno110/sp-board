@@ -61,8 +61,8 @@ public class AttachmentController {
 	 * <p><b>그 순서가 서지 않는 경우가 있다 — claim 이 계약 밖인 토큰이다.</b> 그 토큰은 필터를 지나고
 	 * {@code A002} 는 이 인자를 해석할 때 나므로, 그보다 앞 단계의 판정이 먼저 난다. multipart 가 아닌
 	 * 본문은 401 {@code A002} 가 아니라 415 {@code C006} 이다(2026-11-18 B-23 리뷰 실측, OSIV 켬·끔 둘
-	 * 다). 크기 한도를 넘는 본문도 413 {@code C008} 이 먼저 날 것으로 본다(추정 — 재지 않았다, 통합 측정
-	 * 대상). 토큰이 없는 401 {@code A001} 은 필터에서 나므로 언제나 먼저다.
+	 * 다). 크기 한도를 넘는 본문도 413 {@code C008} 이 먼저 날 것으로 본다(추정 — 재지 않았다).
+	 * 토큰이 없는 401 {@code A001} 은 필터에서 나므로 언제나 먼저다.
 	 */
 	@PostMapping(path = "/api/v1/posts/{postId}/attachments",
 			consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

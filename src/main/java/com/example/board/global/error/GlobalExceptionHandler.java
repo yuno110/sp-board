@@ -27,8 +27,9 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
  *
  * <p>서비스별 {@link ErrorCode} 에 의존하므로 복제하지 않는다
  * (sp-docs/conventions.md §7.2). 다루는 예외 집합·코드 매핑·로그 수준·응답 본문은 §6.1 의 표가
- * 고정하고, 세 서비스의 일치는 sp-docs/plan/integration.md I-04 가 3자 비교한다. 2차에 더한
- * multipart 줄은 sp-docs/plan/phase2-frontend-integration.md I-10 이 비교한다 (§6.1).
+ * 고정하고, 세 서비스의 일치는 sp-docs/plan/integration.md I-04 가 3자 비교했다(1차). 2차에 더한
+ * multipart 줄은 sp-docs/plan/phase2-frontend-integration.md I-10 이 2026-11-20 에 비교했고
+ * 상태·본문·헤더가 같았다 (§6.1).
  *
  * <p><b>{@code ResponseEntityExceptionHandler} 를 상속하지 않는다.</b> 상속하면 응답 본문이
  * Spring 의 {@code ProblemDetail} 모양이 되어 §7 의 {@code ApiResponse} 와 달라진다. 대신

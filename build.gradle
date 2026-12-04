@@ -62,3 +62,8 @@ tasks.named('test') {
 	systemProperty 'spring.profiles.active', 'test'
 }
 
+// 커밋하지 않는 비밀은 jar 에도 넣지 않는다 (sp-docs/tech-stack.md §3.3)
+tasks.withType(Jar).configureEach {
+	exclude 'application-local.yml*', '**/*.p8', '**/*.key', '**/*.env'
+	exclude { it.name.endsWith('.pem') && it.name != 'jwt-public.pem' }
+}

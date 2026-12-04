@@ -16,7 +16,8 @@ import org.springframework.test.context.ActiveProfiles;
  *
  * <p><b>효과가 아니라 설정값을 단언한다.</b> 그 효과({@code X-Forwarded-For} 로 {@code remoteAddr}
  * 가 바뀌는가)는 컨테이너에서만 보인다 — {@code MockMvc} 에는 Tomcat 의 원격 주소 처리가 없다
- * (sp-docs/plan/phase2-board.md §4.1 이 기동한 board 의 측정으로 넘겼다). 줄이 빠지면 값이
+ * (기동한 board 는 2026-11-20 에 I-09 가 쟀다 — 비로그인 상세에서 {@code X-Forwarded-For} 만 바꾸면
+ * {@code view_count} 는 1 이었고, 원격 주소를 바꿀 때만 +1 이었다). 줄이 빠지면 값이
  * {@code null} 이 되고, Boot 는 클라우드 플랫폼을 감지하면 {@code NATIVE} 로 동작한다 (§4.5) —
  * 그러면 비로그인 조회자의 판정 키가 클라이언트가 쓴 헤더를 따른다 (sp-docs/security.md §9).
  *

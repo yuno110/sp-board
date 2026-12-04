@@ -68,8 +68,9 @@ import org.springframework.test.context.ActiveProfiles;
  *
  * <h2>키워드를 한글로 두는 이유</h2>
  *
- * <p>운영 스키마의 콜레이션은 {@code utf8mb4_general_ci} 라 대소문자를 구분하지 않는데
- * (sp-docs/tech-stack.md §4.1) H2 는 {@code IGNORECASE} 를 켜지 않아 구분한다 (측정값:
+ * <p>실 MySQL 의 {@code post} 표는 콜레이션이 {@code utf8mb4_0900_ai_ci} 라 대소문자를 구분하지 않는데
+ * (2026-11-20 에 I-08 이 그 콜레이션을 읽었다, sp-docs/api-contract.md §4.1) H2 는
+ * {@code IGNORECASE} 를 켜지 않아 구분한다 (측정값:
  * {@code LIKE '%notice%'} 가 {@code "Notice Board"} 를 찾지 못한다). 검증표의 키워드가 한글이라
  * (§6 의 {@code 공지}·{@code 홍길동}) 그 차이에 걸리지 않으므로 한글 그대로 쓰고, 대소문자
  * 동작은 단언하지 않는다.

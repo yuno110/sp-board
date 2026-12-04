@@ -28,8 +28,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * (sp-docs/domain-model.md §6.1). 락을 잡는 문장은 {@code like_count} 의 좁은 UPDATE 다
  * ({@link PostRepository#increaseLikeCount}·{@link PostRepository#decreaseLikeCount}). 순서를
  * 뒤집으면 {@code post_like} INSERT 의 FK 검사가 잡는 공유 락과 그 UPDATE 의 배타 락 사이에서
- * 교착할 것으로 본다 — §6.1 이 추정으로 적었고, 실 MySQL 의 측정은
- * sp-docs/plan/phase2-board.md §4.1 이 통합으로 넘겼다.
+ * 교착할 것으로 보았고(§6.1 의 추정), 2026-11-19 에 I-07 이 실 MySQL 의 두 연결 프로브로 쟀다 —
+ * 뒤집은 순서는 5/5 교착했고 지금 순서는 0/5 였다. 첨부 올리기의 순서를 {@code post_like} 의 FK 로
+ * 대신 잰 것이다.
  *
  * <p><b>그 UPDATE 앞에 읽기를 두지 않는다.</b> 같은 글의 좋아요·취소는 그 락에서 한 줄로 서므로
  * (감소가 0 행인 취소는 DB 에 달렸다 — {@link #unlike}) 락을 잡은 뒤의 읽기는 앞서 커밋된 쓰기를
@@ -146,9 +147,10 @@ public class LikeService {
 	 * 실측 — 테스트 프로필과 같은 H2 버전·URL 옵션의 별도 메모리 DB 에서 이 메서드와 {@link #like}
 	 * 가 내는 것과 같은 조건의 문장을 두 연결로 차례로 냈다. 집계가 0 인 글에서 0 행 감소 뒤의 증가는
 	 * 기다리지 않았고, 그 누르기가 커밋한 뒤의 2) 가 그 행을 지워 {@code like_count} 1·행 0 으로
-	 * 끝났다. 1 행 감소 뒤의 증가는 락을 기다리다 시간 초과했다). MySQL 의 반복 읽기는 쥘 것으로
-	 * 본다(추정 — 실 MySQL 에서 재지 않았다). 그래서 이 창에 누르기를 끼워 넣는 테스트를 두지
-	 * 않았다 — H2 에서는 그 측정대로 빨개질 것으로 본다.
+	 * 끝났다. 1 행 감소 뒤의 증가는 락을 기다리다 시간 초과했다). MySQL 의 반복 읽기는 쥐었다 —
+	 * 2026-11-19 I-07 의 두 연결 프로브(실 MySQL)에서 0 행 감소가 {@code post} 행의 배타 락을 쥐었고
+	 * 누르기는 취소의 커밋까지 기다렸다. 그래서 이 창에 누르기를 끼워 넣는 테스트를 두지 않았다 —
+	 * H2 에서는 B-20 의 측정대로 빨개질 것으로 본다.
 	 *
 	 * <p>응답의 {@code likeCount} 는 {@link #like} 와 같다.
 	 *

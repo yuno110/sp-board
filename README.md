@@ -2,7 +2,7 @@
 
 게시글과 댓글을 담당하는 마이크로서비스.
 
-> 상태: **1차 기능 완료(B-01~B-09)** — 남은 것은 통합 검증 `I-01`~`I-05`다. 세 서비스가 모두 기동된 상태를 전제하므로 순차로 진행한다. 항목별 상태는 [`docs/checklist.md`](docs/checklist.md)가 단일 원본이다.
+> 진행 상태의 단일 원본은 [`docs/checklist.md`](docs/checklist.md)다. 여기에 상태를 적지 않는다.
 
 | 항목 | 값 |
 | --- | --- |
@@ -100,7 +100,7 @@ CREATE DATABASE sp_board DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_c
 SET PERSIST time_zone = '+09:00';
 ```
 
-콜레이션이 `utf8mb4_general_ci`라 **검색이 대소문자를 구분하지 않는다** (`sp-docs/tech-stack.md` §4.1). 스키마는 Flyway가 만든다 — 테이블을 직접 만들지 않는다.
+`post` 표의 콜레이션이 `utf8mb4_0900_ai_ci`라 **검색이 대소문자를 구분하지 않는다** (`sp-docs/api-contract.md` §4.1). 위 `CREATE DATABASE`의 `utf8mb4_general_ci`는 표에 닿지 않는다 (`sp-docs/tech-stack.md` §4.1). 스키마는 Flyway가 만든다 — 테이블을 직접 만들지 않는다.
 
 ### 2. 공개키 — 이미 배치되어 있다
 
@@ -181,7 +181,7 @@ member 호출의 타임아웃(connect 1초 / read 3초)은 환경변수가 아�
 | `spring.jpa.show-sql` · `logging.level.org.hibernate.*` | SQL·바인드 파라미터 로그는 로컬만 ON이다 (`sp-docs/nfr.md` §5). board의 바인드 파라미터에는 사용자가 쓴 제목·본문이 실린다 |
 
 ```bash
-java -jar build/libs/board-service.jar --spring.profiles.active=prod
+java -jar build/libs/board-service-0.0.1-SNAPSHOT.jar --spring.profiles.active=prod
 ```
 
 ## 공개키 배치

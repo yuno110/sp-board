@@ -680,8 +680,9 @@ class PostControllerTest {
 	 * 인 것까지 본다.
 	 *
 	 * <p>{@code MockMvc} 는 Tomcat 을 띄우지 않는다 — {@code forward-headers-strategy} 가
-	 * {@code native} 일 때 컨테이너가 하는 주소 바꾸기는 여기서 보이지 않는다. 기동한 board 에서의 측정은
-	 * sp-docs/plan/phase2-board.md §4.1 이 통합에 제안했다.
+	 * {@code native} 일 때 컨테이너가 하는 주소 바꾸기는 여기서 보이지 않는다. 기동한 board({@code none})는
+	 * 2026-11-20 에 I-09 가 쟀다 — 비로그인 상세에서 {@code X-Forwarded-For} 만 바꾸면 {@code view_count} 는
+	 * 1 이었고, 원격 주소를 바꿀 때만 +1 이었다.
 	 */
 	@Test
 	@DisplayName("접속 주소가 같고 X-Forwarded-For 만 다르면 같은 판정 키라 한 번만 센다")

@@ -34,9 +34,11 @@ import org.springframework.stereotype.Repository;
  *
  * <p><b>{@code keyword} 는 부분 일치다</b> — {@code LIKE '%키워드%'} 이고 전방 일치가 아니다
  * (sp-docs/api-contract.md §4.1). {@code idx_post_title} 은 선행 와일드카드가 붙은 이 조건을
- * 돕지 않고, 1차는 그 상태로 둔다 (sp-docs/domain-model.md §4.3). 대소문자 구분은 스키마
- * 콜레이션({@code utf8mb4_general_ci})이 정하므로 {@code lower()} 를 덧씌우지 않는다
- * (sp-docs/tech-stack.md §4.1).
+ * 돕지 않고, 1차는 그 상태로 둔다 (sp-docs/domain-model.md §4.3). 대소문자 구분은 {@code post} 표의
+ * 콜레이션({@code utf8mb4_0900_ai_ci})이 정하므로 {@code lower()} 를 덧씌우지 않는다
+ * (sp-docs/api-contract.md §4.1). 그 콜레이션은 2026-11-20 에 I-08 이 실 MySQL 의
+ * {@code information_schema} 로 읽었다 — 이 검색에 미치는 영향은 재지 않았다. 스키마의
+ * {@code utf8mb4_general_ci} 는 표에 닿지 않는다 (sp-docs/tech-stack.md §4.1).
  *
  * <p><b>정렬·검색 대상 컬럼을 정하는 자리는 여기다.</b> enum 쪽에 두면 DTO 가 Q 타입에
  * 의존한다 (sp-docs/conventions.md §1.3 §3). {@code switch} 식을 {@code default} 없이 써서
