@@ -14,7 +14,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 /**
  * 버리는 조건을 MySQL 의 문면으로 고정한다 (sp-docs/plan/phase2-board.md B-26 의 검증 표 「단위」).
  * H2 의 녹색은 MySQL 의 문면에서 맞춘다는 근거가 아니다 — 실제 출력은 {@link LogbackSpringConfigTest}
- * 가 H2 로, 앱으로는 I-12 가 실 MySQL 로 잰다.
+ * 가 H2 로 보고, 앱으로는 2026-11-20 에 I-12 가 실 MySQL 로 판정 행의 충돌을 쟀다. 좋아요의 충돌은 그
+ * 측정에 없었다 (sp-docs/plan/phase2-board.md §4.1).
  *
  * <p>문면은 2026-11-20 I-11 이 잰 ERROR 줄의 모양({@code Duplicate entry '…' for key
  * '<테이블>.<제약>'})이다. <b>중복 값은 지어낸 것이다</b> — 판정 키를 픽스처에 옮기지 않는다.
