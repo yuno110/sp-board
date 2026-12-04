@@ -167,7 +167,7 @@ cp src/main/resources/application-local.yml.example src/main/resources/applicati
 
 member 호출의 타임아웃(connect 1초 / read 3초)은 환경변수가 아니다 — `application.yml`에 고정이고 정본은 `sp-docs/nfr.md` §3이다.
 
-`prod`는 INFO 미만의 로그를 버린다(`logback-spring.xml`의 운영 블록). 그 문턱을 비켜 가는 설정 가운데 `sp-docs/conventions.md` §8.2의 가드 표에 든 것이 하나라도 있으면 `LoggingStartupGuard`가 `prod`의 기동을 실패시킨다 — 예를 들어 환경변수 `LOGGING_CONFIG`, Connector/J의 진단 속성(`profileSQL` 등)을 붙인 `DB_URL`, 값을 싣는 `-Xlog` 선택(`-Xlog:exceptions=info` 등)을 넣은 `JAVA_TOOL_OPTIONS`다. member를 부르는 요청이 가는 JDK HttpClient의 로그 속성(`jdk.httpclient.HttpClient.log`·`jdk.internal.httpclient.debug`)도 그 표에 있다 — 그 요청에는 내부 API 키 헤더가 있다(`sp-docs/security.md` §6). 막는 키와 꼴은 §8.2가 정본이고, 가드가 이름으로 모르는 길은 남는다(§8.2 「남는 것」).
+`prod`는 INFO 미만의 로그를 버린다(`logback-spring.xml`의 운영 블록). 그 문턱이 막지 못하는 로그 출력을 켜는 설정 가운데 `sp-docs/conventions.md` §8.2의 가드 표에 걸리는 것이 하나라도 있으면 `LoggingStartupGuard`가 `prod`의 기동을 실패시킨다 — 예를 들어 환경변수 `LOGGING_CONFIG`나 `SPRING_JPA_SHOW_SQL=true`, Connector/J의 진단 속성(`profileSQL` 등)을 붙인 `DB_URL`, 값을 싣는 `-Xlog` 선택(`-Xlog:exceptions=info` 등)을 넣은 `JAVA_TOOL_OPTIONS`다. member를 부르는 요청이 가는 JDK HttpClient의 로그 속성(`jdk.httpclient.HttpClient.log`·`jdk.internal.httpclient.debug`)도 그 표에 있다 — 그 요청에는 내부 API 키 헤더가 있다(`sp-docs/security.md` §6). 표의 키는 값과 무관하게 있으면 걸리지만, Boot의 참·거짓 키는 참이어야 걸린다 — `application-prod.yml`은 `spring.jpa.show-sql`을 거짓으로 적는다. 막는 키와 판정, 꼴은 §8.2가 정본이고, 가드가 막지 않는 길은 남는다(§8.2 「남는 것」).
 
 시간대는 실행 환경이 정한다. 환경변수로 넘길 것은 없다 (`sp-docs/adr/0011`).
 
