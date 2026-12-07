@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
@@ -45,14 +46,15 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 /**
- * sp-docs/plan/phase1.md §6 B-04 의 "검증" 표를 테스트로 옮긴 것이다.
+ * sp-docs/plan/phase1.md §6 B-04 의 "검증" 표를 테스트로 옮긴 것이다. CORS 처리가 거부한 요청의
+ * 응답은 sp-docs/plan/phase2-board.md 의 B-33 이 더했다.
  *
  * <p>업무 경로의 정본은 sp-docs/api-contract.md §4, 인프라 경로는 sp-docs/security.md §5.1.1,
  * 인증 실패 코드의 경계는 sp-docs/api-contract.md §8.5 다.
  *
- * <p><b>업무 컨트롤러는 아직 없다</b>(B-05~B-09). 그래서 인가를 통과하는 경로의 기대값을
- * "200"이 아니라 <b>"401 이 아님"</b>으로 둔다 — 인가를 통과하면 그 뒤는 매핑 없음이 된다.
- * 컨트롤러가 생겨도 이 단언은 그대로 유효하다.
+ * <p>인가를 통과하는 경로의 기대값을 "200"이 아니라 <b>"401 이 아님"</b>으로 둔다 — 이 테스트가 보는
+ * 것은 그 요청이 401 로 막히지 않는지다. 인가를 지난 뒤의 상태는 핸들러가 정하고, 이 테스트가 보는 것이
+ * 아니다.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -532,6 +534,43 @@ class JwtAuthenticationTest {
 				.andExpect(status().isForbidden());
 	}
 
+	/**
+	 * CORS 처리가 거부한 요청은 공통 응답 형식(sp-docs/api-contract.md §7)이 아닌 평문 403 을 받는다 —
+	 * 정본이 받아들인 예외이고, 대상·응답·까닭은 sp-docs/security.md §1.1 이다. 모양은 프레임워크가
+	 * 정하므로 판이 바뀌어 달라지면 그 문단이 거짓이 된다 — 상태·본문·{@code Content-Type}·
+	 * {@code Access-Control-Allow-Origin} 가운데 하나가 달라지면 이 테스트가 빨개진다. 다른 CORS 헤더는
+	 * 보지 않는다 — {@code Access-Control-Allow-Origin} 이 없으면 브라우저가 그 헤더들을 쓰지 않는다.
+	 *
+	 * <p>업무 경로로 보낸다 — 메서드를 가리지 않고 연 경로({@code /actuator/health} 등)는 CORS 를
+	 * MVC 에만 둔 배치에서도 같은 403 이라, 그 경로로는 그 배치를 가려내지 못한다.
+	 */
+	@Test
+	@DisplayName("허용하지 않은 오리진의 preflight 는 평문 403 이고 Content-Type·Access-Control-Allow-Origin 이 없다")
+	void cors_가_거부한_preflight_는_평문_403_이다() throws Exception {
+		this.mockMvc.perform(options("/api/v1/posts")
+						.header(HttpHeaders.ORIGIN, "http://not-allowed.example")
+						.header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST"))
+				.andExpect(cors_거부_응답());
+	}
+
+	/**
+	 * CORS 처리는 토큰 검사보다 앞이다 (sp-docs/security.md §1.1). 디코더가 거부하는 토큰을 실은 단순
+	 * 요청이 위와 같은 403 이다 — 토큰 검사가 앞이면 401 {@code A002} 가 된다. 유효한 토큰은 어느
+	 * 순서로든 토큰 검사를 지나므로 이 순서를 가리지 못한다.
+	 *
+	 * <p>핸들러에 닿지 않는다는 것은 여기서 단언하지 않는다 — 까닭은 sp-docs/plan/phase2-auth-member.md
+	 * 의 AU-33 이 적고, sp-docs/plan/phase2-board.md 의 B-33 이 그 기준을 따른다. board 에는 요청 수
+	 * 제한기가 없다.
+	 */
+	@Test
+	@DisplayName("허용하지 않은 오리진의 요청은 틀린 토큰을 실어도 401 이 아니라 같은 403 이다")
+	void cors_처리는_토큰_검사보다_앞이다() throws Exception {
+		this.mockMvc.perform(get("/api/v1/posts/me")
+						.header(HttpHeaders.ORIGIN, "http://not-allowed.example")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer notajwt"))
+				.andExpect(cors_거부_응답());
+	}
+
 	private String bearer() {
 		return "Bearer " + TestTokenFactory.accessToken(ACCOUNT_ID, "ADMIN");
 	}
@@ -577,11 +616,24 @@ class JwtAuthenticationTest {
 				.noneSatisfy(value -> assertThat(value).contains("JSESSIONID"));
 	}
 
-	/** 인가를 통과했는지만 본다. 업무 컨트롤러가 없으므로 그 뒤의 상태는 고정되지 않는다. */
+	/** 인가를 통과했는지만 본다. 그 뒤의 상태는 핸들러가 정하므로 고정하지 않는다. */
 	private static ResultMatcher notUnauthorized() {
 		return result -> assertThat(result.getResponse().getStatus())
 				.as("인가를 통과하지 못했다. 응답 본문: %s", result.getResponse().getContentAsString())
 				.isNotEqualTo(401);
+	}
+
+	/**
+	 * CORS 처리가 거부한 요청의 응답 (sp-docs/security.md §1.1) — 403, 본문은 평문
+	 * {@code Invalid CORS request} 그대로, {@code Content-Type} 과 {@code Access-Control-Allow-Origin}
+	 * 이 없다. 적은 차례대로 보고 처음 어긋난 것에서 멈춘다.
+	 */
+	private static ResultMatcher cors_거부_응답() {
+		return ResultMatcher.matchAll(
+				status().isForbidden(),
+				content().string("Invalid CORS request"),
+				header().doesNotExist(HttpHeaders.CONTENT_TYPE),
+				header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
 	}
 
 }

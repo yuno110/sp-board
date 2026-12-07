@@ -8,7 +8,7 @@
 | --- | --- |
 | 포트 | 8082 |
 | 데이터베이스 | `sp_board` (MySQL 8.0) |
-| 소유 테이블 | `post`, `comment` |
+| 소유 테이블 | `sp-docs/domain-model.md` §4 |
 | 기본 패키지 | `com.example.board` |
 | 작업 항목 접두어 | `B-xx` (통합 검증 `I-xx`도 이 저장소에서 추적) |
 | JWT 역할 | **검증만** — RS256 RSA **공개키**만 보유 (서명 불가) |
@@ -25,7 +25,7 @@ git clone https://github.com/yuno110/sp-docs.git ../sp-docs
 | --- | --- |
 | 무슨 문서를 읽어야 하나 | `sp-docs/README.md` |
 | 지금 할 일 | [`docs/checklist.md`](docs/checklist.md) |
-| 작업 항목의 상세 | `sp-docs/plan/phase1.md` |
+| 작업 항목의 상세 | `sp-docs/plan/phase1.md`, `I-01`~`I-05`는 `sp-docs/plan/integration.md`. 2차 항목(`D-20`이 세웠다)은 `sp-docs/plan/phase2-board.md`, `I-06`부터는 `sp-docs/plan/phase2-frontend-integration.md` |
 | 구현·테스트 절차 | `sp-docs/process/dev-workflow.md` |
 | 엔드포인트·에러 코드 | `sp-docs/api-contract.md` |
 | 엔티티·컬럼 | `sp-docs/domain-model.md` |

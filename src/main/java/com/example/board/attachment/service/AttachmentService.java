@@ -239,7 +239,8 @@ public class AttachmentService {
 	 * §6.1 과 같은 이유). 글은 다시 읽지 않고 참조만 건다 — INSERT 에 필요한 것은 {@code post_id} 다.
 	 * <b>이 순서는 발행된 문장의 순서로 고정한다</b> — {@code AttachmentServiceTest} 의 발행 순서 테스트
 	 * (B-25). H2 로는 MySQL 의 FK 공유 락 교착을 볼 수 없어 결과가 아니라 순서를 본다. 2026-11-19 I-07 의
-	 * 두 연결 프로브에서 이 순서를 뒤집으면 실 MySQL 이 5/5 교착했다(지금 순서 0/5).
+	 * 두 연결 프로브에서 순서를 뒤집으면 실 MySQL 이 5/5 교착했다(지금 순서 0/5). 이 순서를
+	 * {@code attachment} 가 아니라 {@code post_like} 의 FK 로 대신 잰 것이다.
 	 *
 	 * <p>{@code saveAndFlush} 다 — INSERT 가 이 트랜잭션의 커밋 전에, 이 메서드 안에서 나간다.
 	 */

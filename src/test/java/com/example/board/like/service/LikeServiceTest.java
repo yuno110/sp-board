@@ -362,7 +362,8 @@ class LikeServiceTest {
 		assertThat(this.발행된_문장.발행된_쓰기())
 				.extracting(StatementRecorder::대상_테이블)
 				.as("post 의 배타 락이 post_like 쓰기보다 먼저다. 거꾸로면 INSERT 의 FK 공유 락과 "
-						+ "UPDATE 의 배타 락 사이에서 교착할 것으로 본다 (§6.1)")
+						+ "UPDATE 의 배타 락 사이에서 교착한다 — 2026-11-19 I-07 의 실 MySQL 측정에서 "
+						+ "거꾸로 낸 순서가 5/5 교착했다 (§6.1)")
 				.containsExactly("post", "post_like");
 	}
 
