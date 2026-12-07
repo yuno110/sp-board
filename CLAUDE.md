@@ -24,7 +24,7 @@ git clone https://github.com/yuno110/sp-docs.git ../sp-docs
 1. `docs/checklist.md`에서 상태가 `doing`인 항목을 찾는다. 있으면 그것을 이어서 한다
 2. 없으면 순서상 다음 `todo`를 고른다. **의존 항목이 모두 `done`이어야 한다**
 3. 고른 항목의 상태를 `doing`으로 바꾼다
-4. `sp-docs/plan/phase1.md` **§6**에서 그 항목의 산출물·참조·완료 기준·검증을 읽는다 — 2차 항목(2026-11-12 `D-20` 이 세웠다)은 `sp-docs/plan/phase2-board.md`이고, `I-06` 부터는 `sp-docs/plan/phase2-frontend-integration.md`에서 읽는다
+4. `sp-docs/plan/phase1.md` **§6**에서 그 항목의 산출물·참조·완료 기준·검증을 읽는다 — `I-01`~`I-05`는 `sp-docs/plan/integration.md`, 2차 항목(2026-11-12 `D-20` 이 세웠다)은 `sp-docs/plan/phase2-board.md`이고, `I-06` 부터는 `sp-docs/plan/phase2-frontend-integration.md`에서 읽는다
 5. `sp-docs/process/dev-workflow.md`의 절차를 따른다
 
 이 저장소가 담당하는 항목은 **`B-xx`**이고, 1차 완료 후 **`I-01`~`I-05`**(통합 검증)와 2차의 `I-06` 부터도 여기서 추적한다. `AU-xx`(auth)·`M-xx`(member)·`D-xx`(문서) 항목을 처리하지 않는다.

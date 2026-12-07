@@ -554,9 +554,11 @@ class JwtAuthenticationTest {
 	}
 
 	/**
-	 * CORS 처리는 토큰 검사보다 앞이다 (sp-docs/security.md §1.1). 디코더가 거부하는 토큰을 실은 단순
-	 * 요청이 위와 같은 403 이다 — 토큰 검사가 앞이면 401 {@code A002} 가 된다. 유효한 토큰은 어느
-	 * 순서로든 토큰 검사를 지나므로 이 순서를 가리지 못한다.
+	 * CORS 처리는 토큰 검사보다 앞이다 (sp-docs/security.md §1.1). 디코더가 거부하는 토큰을 싣고
+	 * preflight 없이 보낸 실제 요청(브라우저가 아닌 클라이언트의 꼴이다 — {@code Authorization} 을 실은
+	 * 교차 출처 요청이면 브라우저는 그 앞에 preflight 를 보낸다)이 위와 같은 403 이다 — 토큰 검사가
+	 * 앞이면 401 {@code A002} 가 된다. 유효한 토큰은 어느 순서로든 토큰 검사를 지나므로 이 순서를 가리지
+	 * 못한다.
 	 *
 	 * <p>핸들러에 닿지 않는다는 것은 여기서 단언하지 않는다 — 까닭은 sp-docs/plan/phase2-auth-member.md
 	 * 의 AU-33 이 적고, sp-docs/plan/phase2-board.md 의 B-33 이 그 기준을 따른다. board 에는 요청 수
@@ -616,7 +618,12 @@ class JwtAuthenticationTest {
 				.noneSatisfy(value -> assertThat(value).contains("JSESSIONID"));
 	}
 
-	/** 인가를 통과했는지만 본다. 그 뒤의 상태는 핸들러가 정하므로 고정하지 않는다. */
+	/**
+	 * 응답이 401 이 아닌지만 본다 — 인가를 지난 뒤의 상태는 핸들러가 정하므로 고정하지 않는다. 토큰 없는
+	 * 요청이면 인가 규칙이 막지 않았다는 뜻이지만(익명의 거부는 401 이다), 유효 토큰을 실은 요청은 규칙이
+	 * 닫혀도 403 이라 녹색이다. 그 닫힘은 {@code PostControllerTest} 의 작성 테스트들이 잡는다
+	 * (sp-docs/plan/phase1.md 의 D-43 이 잰 변이).
+	 */
 	private static ResultMatcher notUnauthorized() {
 		return result -> assertThat(result.getResponse().getStatus())
 				.as("인가를 통과하지 못했다. 응답 본문: %s", result.getResponse().getContentAsString())

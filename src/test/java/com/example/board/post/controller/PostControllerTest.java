@@ -1144,6 +1144,28 @@ class PostControllerTest {
 	}
 
 	/**
+	 * <b>열거 값은 표의 글자와 대소문자까지 같아야 한다</b> (sp-docs/api-contract.md §1.1 §4.1).
+	 * 대소문자만 다른 값도 열거 밖의 값처럼 변환이 실패해 400 {@code C002} 다 — 정본이 약속한 경계
+	 * 응답이다. 그 응답은 프레임워크의 변환, 이 저장소가 MVC 의 변환에 다는 것, enum 상수 이름이 함께
+	 * 정하므로 어느 하나가 바뀌어 값을 받아 주면 정본이 거짓이 된다 — 그때 이 줄들이 빨개진다. Boot 의
+	 * 관대한 enum 변환기를 MVC 에 달면 세 요청이 200 이 된다 (sp-docs/plan/phase1.md 의 D-43 이 쟀다).
+	 *
+	 * <p>목록의 enum 파라미터마다 한 줄이다 — 셋은 저마다 다른 enum 타입이고, 한 타입에만 거는 변환기는
+	 * 그 타입의 줄만 빨갛게 한다. {@code searchType} 줄은 {@code keyword} 를 실어 대소문자 말고는 맞는
+	 * 요청으로 둔다 — 없으면 값을 받아 주는 구현에서도 짝 규칙의 400 {@code C001} 이라 상태 단언이
+	 * 녹색이다. 내가 쓴 글 목록의 {@code sort} 는 같은 타입이고 같은 변환을 지나므로 줄을 두지 않는다
+	 * (sp-docs/plan/phase2-board.md 의 B-34).
+	 */
+	@ParameterizedTest(name = "{0}")
+	@ValueSource(strings = {"sort=LATEST", "searchType=title&keyword=x", "category=notice"})
+	@DisplayName("목록 쿼리의 enum 값이 표와 대소문자만 달라도 400 C002 다")
+	void 대소문자만_다른_enum_값은_400_C002(String query) throws Exception {
+		this.mockMvc.perform(get(PATH + "?" + query))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code").value("C002"));
+	}
+
+	/**
 	 * {@code searchType} 과 {@code keyword} 는 둘 다 있거나 둘 다 없어야 한다
 	 * (sp-docs/api-contract.md §4.1, sp-docs/requirements/board.md §6). 아래 세 테스트가 그
 	 * 규칙의 세 입력이다.
