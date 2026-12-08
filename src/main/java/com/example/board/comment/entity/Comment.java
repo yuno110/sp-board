@@ -87,7 +87,22 @@ public class Comment extends BaseTimeEntity {
 		this.deleted = false;
 	}
 
-	/** 내용 변경. 작성자 스냅샷은 건드리지 않는다 (sp-docs/requirements/board.md §3 규칙 7). */
+	/**
+	 * 메모리 안의 내용 변경. 작성자 스냅샷은 건드리지 않는다 (sp-docs/requirements/board.md §3 규칙 7).
+	 *
+	 * <p><b>댓글 수정 경로는 이 메서드의 변경을 더티 체킹으로 저장하지 않는다</b> — 저장은
+	 * {@code CommentRepository.updateContentIfActive} 의 조건부 UPDATE 가 한다 (sp-docs/plan/phase2-board.md
+	 * B-37). 수정 경로는 그 문장이 영속성 컨텍스트를 비운 뒤, 떼어 낸 사본에 이 메서드로 새 내용을 얹어 응답만
+	 * 만든다. 관리 상태의 엔티티에 부르면 커밋 때(그 조건부 UPDATE 앞에서 부르면 그 문장 직전의 자동 flush 때) 더티 체킹이 갱신할 수 있는 컬럼을 모두 싣고 {@code where id = ?}
+	 * 로만 저장하므로, 판정 뒤 쓰기 전에 커밋된 삭제를 판정이 읽은 {@code deleted = false} 로 되돌린다 — B-37 이
+	 * 고치기 전의 코드에서 판정 뒤 쓰기 전에 그 댓글을 지우자 수정이 200 이었고 댓글이 고친 내용으로 활성으로
+	 * 돌아와 {@code comment_count} 와 어긋났으며, 글을 지우자 지워진 글 아래에 활성 댓글이 남은 결함이다
+	 * ({@code CommentServiceTest} 의 B-37 중첩 클래스). <b>수정 경로를 이 메서드의 더티 체킹으로 되돌리면 그 결함이
+	 * 돌아온다.</b>
+	 *
+	 * <p>메서드는 B-03 의 도메인 메서드 표에도 있다 (sp-docs/plan/phase1.md §6 B-03) — {@link #softDelete()} 가
+	 * 남아 있는 이유와 같다.
+	 */
 	public void update(String content) {
 		this.content = content;
 	}

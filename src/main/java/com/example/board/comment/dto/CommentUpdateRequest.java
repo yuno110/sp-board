@@ -12,7 +12,8 @@ import jakarta.validation.constraints.Size;
  * 수 있다. 규칙이 갈라지면 그때 각자 값을 갖는다.
  *
  * <p><b>작성자 스냅샷을 갱신하지 않는다.</b> {@code writer_id}·{@code writer_nickname} 필드가
- * 없고 {@code Comment.update(String)} 가 그 둘을 건드리지 않는다
+ * 없고 수정의 쓰기({@code CommentRepository.updateContentIfActive})가 {@code content}·{@code updated_at} 만
+ * 싣는다 — B-37 전에는 {@code Comment.update(String)} 가 그 둘을 건드리지 않는 것이었다
  * (sp-docs/requirements/board.md §3 규칙 7). 그래서 수정 경로는 member-service 를 호출하지
  * 않는다 (sp-docs/api-contract.md §4.2).
  *

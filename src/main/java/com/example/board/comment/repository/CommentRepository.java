@@ -2,6 +2,7 @@ package com.example.board.comment.repository;
 
 import com.example.board.comment.entity.Comment;
 import jakarta.persistence.LockModeType;
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -114,8 +115,53 @@ public interface CommentRepository extends JpaRepository<Comment, Long> {
 	 * {@code findByIdAndDeletedFalse} 와 같은 모양이고, <b>조회가 권한 판정보다 먼저여야 하므로
 	 * 이 조건이 쿼리에 있어야 한다</b> — 타인의 삭제된 댓글은 404 {@code CM001} 이고 403
 	 * {@code CM002} 가 아니다 (sp-docs/api-contract.md §4.4).
+	 *
+	 * <p><b>수정·삭제의 사전 확인이다 — 잠그지 않는 읽기다.</b> 404·403 판정과 순차의 거부는 이 확인에서 쓰기
+	 * 전에 난다. 확인 뒤 쓰기 전에 그 댓글이 지워지는 경합은 쓰는 문장이 다시 본다 — 수정은
+	 * {@link #updateContentIfActive}, 삭제는 {@link #softDeleteIfActive} 의 {@code deleted = false} 조건이고, 둘 다
+	 * 0 행이면 부르는 쪽이 404 {@code CM001} 을 던진다 (sp-docs/domain-model.md §6 의 수정 흐름과 B-17 블록인용).
 	 */
 	Optional<Comment> findByIdAndDeletedFalse(Long id);
+
+	/**
+	 * 활성 댓글 한 건의 내용을 고친다. 영향받은 행 수를 돌려준다 — 지워졌으면 0 행이다.
+	 *
+	 * <p>문장과 조건은 sp-docs/domain-model.md §6 의 수정 흐름 1) 그대로다 (sp-docs/plan/phase2-board.md B-37).
+	 * <b>활성인지의 판정과 쓰기가 한 문장이다</b> ({@code deleted = false} 조건) — 댓글 삭제의
+	 * {@link #softDeleteIfActive} 와 같은 꼴이다. 확인하는 행과 쓰는 행이 같아서 그렇게 둘 수 있다 — 답글 작성이
+	 * 부모를 잠금 읽기({@link #findActiveByIdForShare})로 다시 보는 것은 확인하는 행(부모)과 쓰는 행(새 답글)이
+	 * 달라서다. 수정의 404·403 판정({@link #findByIdAndDeletedFalse})은 잠그지 않는 읽기라, 판정 뒤 쓰기 전에 그
+	 * 댓글이 지워지거나 글 삭제의 연쇄({@link #softDeleteByPostId})로 함께 지워질 수 있다. 그래서 이 문장의 영향
+	 * 행 수가 최종 판정이고, 0 행이면 부르는 쪽이 404 {@code CM001} 을 던진다 — 쓴 것이 없다
+	 * (sp-docs/requirements/board.md §5 규칙 10).
+	 *
+	 * <p><b>엔티티의 {@code update(String)} 를 더티 체킹에 맡기지 않는다.</b> {@code Comment} 에는 바뀐 컬럼만 싣는
+	 * 설정이 없어 그 UPDATE 는 갱신할 수 있는 컬럼을 모두 싣고 {@code where} 에 {@code id} 만 건다 — 판정 뒤에
+	 * 커밋된 삭제를 판정이 읽은 {@code deleted = false} 로 되돌린다. B-37 이 고치기 전의 코드에서 잰 값으로, 판정
+	 * 뒤 쓰기 전에 그 댓글을 지우자 수정이 200 이었고 댓글이 고친 내용으로 활성으로 돌아왔으며(활성 1·
+	 * {@code comment_count} 0), 글을 지우자 지워진 글 아래에 활성 댓글이 남았다 ({@code CommentServiceTest} 의
+	 * B-37 중첩 클래스).
+	 *
+	 * <p><b>{@code updated_at} 을 이 문장이 싣는다</b> — 벌크 UPDATE 는 감사 리스너를 지나지 않는다. 값은 부르는
+	 * 쪽이 감사가 쓰는 시각 제공자에서 받아 넘긴다 (sp-docs/domain-model.md §1.1). 수정은 갱신이므로 그 값을 바꾸지
+	 * 않는 {@link #softDeleteIfActive}·{@link #softDeleteByPostId} 와 다르다.
+	 *
+	 * <p><b>{@code clearAutomatically} 를 켠다.</b> 부르는 쪽은 판정에서 읽은 그 댓글에 새 내용을 얹어 응답을
+	 * 만든다. 그 엔티티가 이 문장 뒤에 관리 상태로 남아 있으면 얹은 내용이 커밋 때 더티 체킹의 전체 컬럼 UPDATE
+	 * 로 하나 더 나간다 — 이 문장이 1 행이면 그 행의 락을 쥐고 있어 되살리지는 않지만 위의 모양이 돌아온다
+	 * (2026-12-08 {@code D-49} 가 쟀다). 비우면 그 엔티티는 떼어 낸 사본이 되어 저장되지 않는다.
+	 *
+	 * <p>{@code flushAutomatically} 는 켜지 않는다. 부르는 쪽이 이 문장 앞에 쓰기 대기 중인 엔티티 변경을 두지
+	 * 않는다는 전제다 — 판정은 읽기뿐이다. 그 전제가 깨지면 이 설정으로는 막지 못한다 — {@code comment} 의 대기
+	 * 변경은 이 문장 앞에 Hibernate 의 자동 flush 로 전체 컬럼 UPDATE 가 되어 나가고, 그것이 고치기 전의 결함이다
+	 * (B-37 의 리뷰가 1) 앞에서 관리 상태의 댓글을 고치는 변이로 쟀다 — 창의 테스트가 200 으로 빨갰다). 그래서 이
+	 * 문장 앞에서 관리 상태의 댓글을 건드리지 않는다.
+	 */
+	@Modifying(clearAutomatically = true)
+	@Query("update Comment c set c.content = :content, c.updatedAt = :updatedAt "
+			+ "where c.id = :id and c.deleted = false")
+	int updateContentIfActive(@Param("id") Long id, @Param("content") String content,
+			@Param("updatedAt") LocalDateTime updatedAt);
 
 	/**
 	 * 활성 댓글 한 건을 논리 삭제한다. 영향받은 행 수를 돌려준다 — 이미 지워졌으면 0 행이다.

@@ -31,7 +31,9 @@ import com.example.board.post.repository.PostRepository;
 import com.example.board.post.service.PostService;
 import com.example.board.support.PhysicalCommitRecorder;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +41,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -48,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
 import java.util.function.Predicate;
@@ -73,7 +77,9 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * sp-docs/plan/phase1.md §6 B-08 의 "검증" 표 중 저장·집계·목록 쪽을 테스트로 옮긴 것이다.
@@ -94,8 +100,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *
  * <p>픽스처의 {@code writerId} 는 801~829 를 쓰고, B-10 의 중첩 클래스
  * ({@link 집계_갱신의_모양과_동시성})가 901~929, B-17 의 중첩 클래스
- * ({@link 삭제의_순서와_조건부_전환})가 971~979, B-22 의 중첩 클래스({@link 답글})가 1311~1339 를
- * 쓴다. 같은 JVM 의 모든 테스트가 하나의
+ * ({@link 삭제의_순서와_조건부_전환})가 971~979, B-22 의 중첩 클래스({@link 답글})가 1311~1339, B-37 의
+ * 중첩 클래스({@link 수정의_조건부_쓰기})가 1371~1379 를 쓴다. 같은 JVM 의 모든 테스트가 하나의
  * H2 DB 를 보므로 (sp-docs/tech-stack.md §5.3) 이미 쓰이는 대역과 겹치지 않게 둔다. 이
  * 클래스는 트랜잭션 롤백에 기대지 않고 — 작성 경로가 스스로 커밋한다 —
  * {@code @AfterEach} 가 자기 대역만 지운다. <b>테이블 전체를 지우지 않는다</b> — 다른
@@ -281,8 +287,9 @@ class CommentServiceTest {
 
 	/**
 	 * <b>작성자 스냅샷은 수정되지 않는다</b> (sp-docs/requirements/board.md §3 규칙 7).
-	 * {@code Comment.update(String)} 가 {@code content} 만 받는 것이 집행 지점이고, 그래서 수정
-	 * 경로는 member 를 호출하지 않는다 (sp-docs/api-contract.md §4.2).
+	 * 수정의 쓰기가 {@code content}·{@code updated_at} 만 싣는 것이 집행 지점이고
+	 * ({@code CommentRepository.updateContentIfActive} — B-37 전에는 {@code Comment.update(String)} 가
+	 * {@code content} 만 받는 것이었다), 그래서 수정 경로는 member 를 호출하지 않는다 (sp-docs/api-contract.md §4.2).
 	 *
 	 * <p><b>"반영됨" 을 먼저 단언한다.</b> {@code update} 가 아무것도 하지 않는 변이에서도
 	 * 스냅샷은 그대로이므로, 수정이 실제로 일어났는지를 보지 않으면 아래 두 단언이 그 변이를
@@ -2450,6 +2457,598 @@ class CommentServiceTest {
 
 	}
 
+	/**
+	 * sp-docs/plan/phase2-board.md <b>B-37</b> 의 검증표 ①~⑥ 이다 — 댓글 수정의 확인과 쓰기 사이의 창
+	 * (sp-docs/requirements/board.md §5 규칙 10, sp-docs/domain-model.md §6 의 수정 흐름, 2026-12-08
+	 * {@code D-49}). 수정의 응답 키 집합과 {@code createdAt} 은 {@code CommentControllerTest} 가 보고, B-08 의
+	 * 수정 줄(본인 200, 남의 댓글 403 {@code CM002}, 남의 지운 댓글 404 {@code CM001})도 거기 그대로 있다.
+	 *
+	 * <h2>무엇을 고쳤나</h2>
+	 *
+	 * <p>수정은 댓글을 잠그지 않고 읽어 판정하고 엔티티를 고쳐 커밋 때 더티 체킹으로 썼다. {@code Comment} 에
+	 * 바뀐 컬럼만 싣는 설정이 없어 그 UPDATE 가 갱신할 수 있는 컬럼을 모두 싣고 {@code where} 에 {@code id} 만
+	 * 걸었다 — 판정 뒤 쓰기 전에 커밋된 삭제를 판정이 읽은 {@code deleted = false} 로 되돌려 지운 댓글이
+	 * 되살아났다. 고친 모양은 0) 잠그지 않는 확인(404 {@code CM001} → 403 {@code CM002}) 뒤 1)
+	 * {@code deleted = false} 를 조건으로 건 UPDATE 하나이고, 1) 이 0 행이면 404 {@code CM001} 이다
+	 * ({@code CommentService.update}, {@code CommentRepository.updateContentIfActive}).
+	 *
+	 * <h2>고치기 전의 코드에서 잰 값</h2>
+	 *
+	 * <p>완료 기준 「고치기 전에 검증표 ①~③·⑤ 가 지금 코드에서 단언의 실패로 빨간 것을 보았다」 의 기록이다 —
+	 * sp-board {@code 659bfe9} 의 사본에 이 클래스를 넣어 전체 스위트를 돌렸고, 884 중 이 클래스의 다섯(①·②·③
+	 * 둘·⑤)이 단언의 실패로 빨갛고 나머지는 녹색이었다 (B-37 실측).
+	 * <ul>
+	 * <li>①~③ — 수정이 200 이었다(거부 단언이 빨갰다). 끝 상태를 찍어 보니 댓글 삭제를 끼운 ①·③ 에서는 그 댓글이
+	 * 고친 내용으로 활성으로 돌아와 활성 1·{@code comment_count} 0 이었고, 글 삭제를 끼운 ②·③ 에서는 지워진 글
+	 * 아래에 고친 내용의 활성 댓글이 남았다. ③ 의 가드는 녹색이었다 — 수정의 UPDATE 가 삭제의 커밋을 기다린 뒤
+	 * 되살렸다
+	 * <li>⑤ — 쓰기 하나가 {@code update comment set content=?,deleted=?,parent_id=?,post_id=?,updated_at=?,
+	 * writer_id=?,writer_nickname=? where id=?} 였다 (더티 체킹)
+	 * <li>④·⑥ — 녹색. 거부 셋은 SELECT 만 냈고, 감사가 {@code updated_at} 을 바꿨다
+	 * </ul>
+	 *
+	 * <h2>고친 뒤의 변이 — 어느 단언이 무엇을 잡나</h2>
+	 *
+	 * <p>sp-docs/plan/phase2-board.md B-37 의 변이표를 사본에 하나씩 넣고 전체 스위트를 돌린 결과다 (B-37 실측).
+	 * 있던 테스트는 모든 변이에서 녹색이었다. 잡은 테스트만 적는다. 고친 코드에서 1) 이 H2 에 낸 문장은
+	 * {@code update comment c1_0 set content=?,updated_at=? where c1_0.id=? and c1_0.deleted=false} 다.
+	 * <ul>
+	 * <li>1) 대신 {@code Comment} 에 {@code @DynamicUpdate} 만 달고 더티 체킹으로 쓴다 — ①~③(200, 지운 채 내용이
+	 * 바뀌었다), ⑤({@code update comment set content=? where id=?} — {@code where} 에 {@code deleted} 가 없다)
+	 * <li>1) 의 {@code deleted = false} 를 뺀다 — ①~③(200, 지운 채 내용이 바뀌었다), ⑤({@code where} 에
+	 * {@code deleted} 가 없다)
+	 * <li>1) 의 0 행을 무시한다 — ①~③(200, 바뀐 것은 없다)
+	 * <li>1) 의 비우기({@code clearAutomatically})를 뺀다 — ⑤(쓰기가 둘이다 — 조건부 UPDATE 뒤에 커밋 때의 전체
+	 * 컬럼 UPDATE)
+	 * <li>1) 이 {@code updated_at} 을 싣지 않는다 — ⑤({@code set content=?} 뿐), ⑥({@code updated_at} 이 그대로)
+	 * <li>작성자 판정을 1) 뒤로 옮긴다 — ④ 의 남의 댓글(거부가 {@code update comment} 를 냈다가 되돌렸다 — 응답은
+	 * 그대로 403 {@code CM002})
+	 * </ul>
+	 *
+	 * <h2>④~⑥ 이 필요한 까닭</h2>
+	 *
+	 * <p>①~③ 은 응답과 끝 상태를 본다. 그것만으로는 세 변이가 산다 — 작성자 판정을 1) 뒤로 옮기면 남의 댓글의
+	 * 거부가 {@code update comment} 를 냈다가 되돌려도 응답은 그대로 403 {@code CM002} 이고(④ 가 잡는다), 1) 의
+	 * 비우기를 빼면 1) 이 1 행일 때 그 행의 락을 쥔 채 전체 컬럼 UPDATE 가 하나 더 나가 되살리지는 않으며(⑤),
+	 * 1) 이 {@code updated_at} 을 싣지 않으면 응답과 {@code deleted}·{@code content} 가 같다(⑤·⑥).
+	 * {@link 답글} 의 B-36 ④ 와 달리 잠그지 않는 재확인을 가를 일은 없다 — 1) 은 다시 읽지 않고 쓰는 문장
+	 * 자체가 판정한다.
+	 *
+	 * <h2>끼워넣기 — 수정하는 스레드의 {@code update comment} 직전</h2>
+	 *
+	 * <p>{@link StatementRecorder} 가 {@code update comment} 를 보면 그 스레드에서 훅을 돌린다. 고친 구현에서는 1)
+	 * 의 조건부 UPDATE 이고 고치기 전의 구현에서는 커밋 때의 더티 체킹 UPDATE 다 — 어느 쪽이든 판정 읽기는
+	 * 끝났고 아직 쓰기가 없는 자리라 같은 테스트를 두 구현에 그대로 돌린다. 끼운 삭제도 {@code update comment}
+	 * 를 내므로 수정하는 스레드에서만 끼운다 — {@link 답글} 의 작성 쪽 도구와 같다. ①·② 는 끼운 삭제를 다른
+	 * 스레드에서 커밋까지 돌린다. ③ 은 끼운 삭제를 다른 스레드의 바깥 트랜잭션에서 쓰게 하고 커밋을
+	 * {@link #커밋_지연_밀리초} 미룬다 — 수정의 {@code update comment} 가 그 사이에 나가 삭제가 쥔 행의 락을
+	 * 기다린다. H2 의 잠금 대기 한도(2000 ms — H2 2.3.232 의 {@code Constants.INITIAL_LOCK_TIMEOUT}) 안이다.
+	 *
+	 * <p>픽스처 글의 {@code writerId} 는 1371~1379 를 쓴다. 2026-12-08 에 테스트 소스 전체에서 그 대역을 쓰는
+	 * 곳이 없는 것을 확인하고 골랐다. 바깥 클래스의 {@code @AfterEach} 가 지우는 대역이 아니므로 여기서
+	 * 지운다. 이 클래스는 답글을 두지 않으므로 댓글을 먼저 지우고 글을 지운다({@code fk_comment_post_id}).
+	 */
+	@Nested
+	@DisplayName("댓글 수정 — 쓰기는 deleted 를 조건으로 건 UPDATE 하나이고 확인 뒤 지워진 댓글을 고치거나 되살리지 않는다")
+	@ContextConfiguration(classes = CommentServiceTest.StatementRecorderConfig.class)
+	class 수정의_조건부_쓰기 {
+
+		/** 댓글을 쓰고 고치는 계정. 글의 {@code writerId} 가 대역이고 이 값은 정리 조건이 아니다. */
+		private static final long 댓글_작성자 = 1379L;
+
+		/** 남의 댓글을 고치려는 계정 — ④ 의 {@code CM002}. */
+		private static final long 남 = 1378L;
+
+		private static final long 댓글_삭제_창_대역 = 1371L;
+
+		private static final long 글_삭제_창_대역 = 1372L;
+
+		private static final long 미룬_댓글_삭제_대역 = 1373L;
+
+		private static final long 미룬_글_삭제_대역 = 1374L;
+
+		private static final long 순차_거부_대역 = 1375L;
+
+		private static final long 쓰기_모양_대역 = 1376L;
+
+		private static final long 갱신_시각_대역 = 1377L;
+
+		/** 끼운 삭제를 기다리는 한도. 넘으면 끼워넣기가 일어나지 않은 것이므로 터진다. */
+		private static final int 대기_한도_초 = 10;
+
+		/**
+		 * ③ 에서 끼운 삭제가 훅이 돌아간 뒤 커밋을 미루는 시간. 수정의 {@code update comment} 가 그 사이에 나가
+		 * 행의 락을 기다린다. H2 의 잠금 대기 한도(2000 ms)보다 넉넉히 짧아야 수정이 시간 초과로 끝나지 않는다.
+		 */
+		private static final long 커밋_지연_밀리초 = 500;
+
+		@Autowired
+		private CommentService commentService;
+
+		@Autowired
+		private PostRepository postRepository;
+
+		/** 창에 끼우는 글 삭제의 실제 경로다 (②·③). */
+		@Autowired
+		private PostService postService;
+
+		/** ③ 의 끼운 삭제를 감싸는 바깥 트랜잭션을 연다. */
+		@Autowired
+		private PlatformTransactionManager transactionManager;
+
+		/**
+		 * 바깥 클래스의 {@code @MockitoBean} 이 이 컨텍스트에도 상속된다. 바깥 인스턴스의 필드가 아니라
+		 * 이것에 스텁을 거는 이유는 {@link 작성_트랜잭션_경계} 의 같은 필드에 있다.
+		 */
+		@Autowired
+		private MemberClient memberClient;
+
+		@Autowired
+		private JdbcTemplate jdbcTemplate;
+
+		@Autowired
+		private StatementRecorder 발행된_문장;
+
+		@BeforeEach
+		void member_응답을_둔다() {
+			given(this.memberClient.findActiveNickname(anyLong())).willReturn(MEMBER_NICKNAME);
+		}
+
+		@AfterEach
+		void 픽스처_정리() {
+			this.발행된_문장.비운다();
+			this.jdbcTemplate.update("DELETE FROM comment WHERE post_id IN "
+					+ "(SELECT id FROM post WHERE writer_id BETWEEN 1371 AND 1379)");
+			this.jdbcTemplate.update("DELETE FROM post WHERE writer_id BETWEEN 1371 AND 1379");
+		}
+
+		// --- 창에 끼워 넣는 측정 ---
+
+		/**
+		 * 검증표 <b>①「수정의 판정 읽기 뒤 {@code update comment} 직전에, 다른 스레드가 실제 삭제 경로로 같은
+		 * 댓글을 지우고 커밋한다」 → 404 {@code CM001}. 그 댓글은 {@code deleted} 이고 내용이 그대로이며,
+		 * {@code comment_count} 가 활성 댓글 수와 같다</b> (sp-docs/requirements/board.md §5 규칙 10). 끼우는 삭제는
+		 * 실제 삭제 경로({@code CommentService.delete})다 — 집계를 1 에서 0 으로 내리므로, 수정이 그 댓글을
+		 * 되살리면 활성 1·집계 0 으로 어긋난다 (sp-docs/domain-model.md §6 의 표의 어긋난 상태).
+		 */
+		@Test
+		@DisplayName("판정 뒤 쓰기 전에 그 댓글이 지워지면 404 CM001 이고 지운 채 내용이 그대로이며 집계가 활성 댓글 수와 같다")
+		void 판정_뒤에_지워진_댓글은_고치지도_되살리지도_않는다() {
+			Post post = 게시글을_만든다(댓글_삭제_창_대역);
+			Long 댓글 = 서비스로_댓글을_쓴다(post, "판정 뒤에 지워질 댓글");
+			AtomicBoolean 끼운_삭제가_끝났다 = 수정의_쓰기_직전에_끼운다(
+					() -> this.commentService.delete(댓글, user(댓글_작성자)));
+
+			Throwable 거부 = catchThrowable(() -> 고친다(댓글, "창 안의 수정"));
+
+			assertThat(끼운_삭제가_끝났다)
+					.as("댓글 삭제가 수정의 판정 뒤, update comment 전에 커밋돼야 이 측정이 창을 본다. 수정이 던진 것: %s",
+							거부)
+					.isTrue();
+			댓글_삭제의_끝_상태다(post, 댓글, "판정 뒤에 지워질 댓글", 거부);
+		}
+
+		/**
+		 * 검증표 <b>②「① 과 같은 자리에서 실제 삭제 경로로 글을 지우고 커밋한다」 → 404 {@code CM001} —
+		 * {@code P001} 이 아니다. 그 글에 활성 댓글이 없고 그 댓글의 내용이 그대로다</b>. 수정은 글을 보지 않고,
+		 * 지운 글의 댓글은 글 삭제의 연쇄로 지워져 순차에서도 {@code CM001} 이다 (sp-docs/requirements/board.md §5
+		 * 규칙 10). 끼우는 삭제는 실제 삭제 경로({@code PostService.delete})다.
+		 */
+		@Test
+		@DisplayName("판정 뒤 쓰기 전에 그 글이 지워지면 P001 이 아니라 404 CM001 이고 그 글에 활성 댓글이 없으며 내용이 그대로다")
+		void 판정_뒤에_글과_함께_지워진_댓글도_고치지도_되살리지도_않는다() {
+			Post post = 게시글을_만든다(글_삭제_창_대역);
+			Long 댓글 = 서비스로_댓글을_쓴다(post, "글과 함께 지워질 댓글");
+			AtomicBoolean 끼운_삭제가_끝났다 = 수정의_쓰기_직전에_끼운다(
+					() -> this.postService.delete(post.getId(), user(글_삭제_창_대역)));
+
+			Throwable 거부 = catchThrowable(() -> 고친다(댓글, "창 안의 수정"));
+
+			assertThat(끼운_삭제가_끝났다)
+					.as("글 삭제가 수정의 판정 뒤, update comment 전에 커밋돼야 이 측정이 창을 본다. 수정이 던진 것: %s",
+							거부)
+					.isTrue();
+			글_삭제의_끝_상태다(post, 댓글, "글과 함께 지워질 댓글", 거부);
+		}
+
+		/**
+		 * 검증표 <b>③「①·② 의 삭제가 쓰고 커밋하기 전에 수정의 {@code update comment} 가 나간다」 → 수정이 그 커밋을
+		 * 기다린 뒤 404 {@code CM001}. 끝 상태는 ①·② 와 같다</b> — 이 테스트는 ① 의 댓글 삭제다. 끼운 삭제의 커밋이
+		 * 훅이 돌아간 뒤라는 것과 수정이 그 커밋을 기다렸다는 것을 함께 본다
+		 * ({@link #끼운_삭제를_기다린_뒤다}).
+		 */
+		@Test
+		@DisplayName("끼운 댓글 삭제가 쓰고 커밋하기 전에 수정의 update comment 가 나가면 그 커밋을 기다린 뒤 404 CM001 이고 끝 상태가 같다")
+		void 커밋_전의_댓글_삭제를_기다린_수정도_되살리지_않는다() {
+			Post post = 게시글을_만든다(미룬_댓글_삭제_대역);
+			Long 댓글 = 서비스로_댓글을_쓴다(post, "커밋이 미뤄진 삭제의 댓글");
+			미룬_커밋 끼운_삭제 = 수정의_쓰기_직전에_쓰고_커밋을_미룬다(
+					() -> this.commentService.delete(댓글, user(댓글_작성자)));
+
+			Throwable 거부 = catchThrowable(() -> 고친다(댓글, "창 안의 수정"));
+			long 수정이_끝난_시각 = System.nanoTime();
+
+			끼운_삭제를_기다린_뒤다(끼운_삭제, 수정이_끝난_시각, 거부);
+			댓글_삭제의_끝_상태다(post, 댓글, "커밋이 미뤄진 삭제의 댓글", 거부);
+		}
+
+		/** 검증표 <b>③</b> 의 ② 쪽 — 끼운 삭제가 글 삭제다. 나머지는 {@link #커밋_전의_댓글_삭제를_기다린_수정도_되살리지_않는다()} 와 같다. */
+		@Test
+		@DisplayName("끼운 글 삭제가 쓰고 커밋하기 전에 수정의 update comment 가 나가면 그 커밋을 기다린 뒤 404 CM001 이고 끝 상태가 같다")
+		void 커밋_전의_글_삭제를_기다린_수정도_되살리지_않는다() {
+			Post post = 게시글을_만든다(미룬_글_삭제_대역);
+			Long 댓글 = 서비스로_댓글을_쓴다(post, "커밋이 미뤄진 글 삭제의 댓글");
+			미룬_커밋 끼운_삭제 = 수정의_쓰기_직전에_쓰고_커밋을_미룬다(
+					() -> this.postService.delete(post.getId(), user(미룬_글_삭제_대역)));
+
+			Throwable 거부 = catchThrowable(() -> 고친다(댓글, "창 안의 수정"));
+			long 수정이_끝난_시각 = System.nanoTime();
+
+			끼운_삭제를_기다린_뒤다(끼운_삭제, 수정이_끝난_시각, 거부);
+			글_삭제의_끝_상태다(post, 댓글, "커밋이 미뤄진 글 삭제의 댓글", 거부);
+		}
+
+		// --- 거부와 쓰기의 모양 ---
+
+		/**
+		 * 검증표 <b>④「순차 거부 — 지운 댓글·지운 글의 댓글({@code CM001}), 남의 댓글({@code CM002}) — 가 낸
+		 * 문장」 → 쓰기가 없다 — 거부는 1) 앞에서 난다</b>. 지운 글의 댓글은 실제 글 삭제의 연쇄로 지운다.
+		 *
+		 * <p><b>①~③ 과 1차의 403 테스트가 가르지 못하는 모양을 가른다.</b> 작성자 판정을 1) 뒤로 옮기면 남의 댓글의
+		 * 응답은 그대로 403 {@code CM002} 이지만 거부가 {@code update comment} 를 냈다가 되돌린다 — 그 변이에서 여기의
+		 * 남의 댓글만 빨갰다 (B-37 실측).
+		 *
+		 * <p>쓰기가 하나도 없는지를 본다. 수집기가 꽂히지 않았으면 쓰기도 빈 목록이므로 먼저 문장이 모였는지 본다 —
+		 * 확인의 SELECT 가 있다.
+		 */
+		@ParameterizedTest(name = "{0}")
+		@ValueSource(strings = {"DELETED_COMMENT", "DELETED_POST", "OTHERS_COMMENT"})
+		@DisplayName("순차의 거부(CM001·CM002)는 조건부 UPDATE 앞에서 나서 쓰기를 내지 않는다")
+		void 순차의_거부는_쓰기를_내지_않는다(String 거부) {
+			Post post = 게시글을_만든다(순차_거부_대역);
+			Long 댓글 = 서비스로_댓글을_쓴다(post, "순차 거부를 볼 댓글");
+			switch (거부) {
+				case "DELETED_COMMENT" -> this.commentService.delete(댓글, user(댓글_작성자));
+				case "DELETED_POST" -> this.postService.delete(post.getId(), user(순차_거부_대역));
+				case "OTHERS_COMMENT" -> {
+				}
+				default -> throw new IllegalArgumentException(거부);
+			}
+			boolean 남의_댓글 = "OTHERS_COMMENT".equals(거부);
+			this.발행된_문장.비운다();
+
+			assertThatThrownBy(() -> this.commentService.update(댓글, user(남의_댓글 ? 남 : 댓글_작성자),
+					new CommentUpdateRequest("고칠 수 없는 수정")))
+					.isInstanceOf(BusinessException.class)
+					.extracting(e -> ((BusinessException) e).getErrorCode())
+					.isEqualTo(남의_댓글 ? ErrorCode.COMMENT_FORBIDDEN : ErrorCode.COMMENT_NOT_FOUND);
+
+			assertThat(this.발행된_문장.발행된_문장_수())
+					.as("확인의 SELECT 가 모였다 — 수집기가 꽂히지 않았으면 0 이고 아래 단언은 아무것도 보지 못한다")
+					.isPositive();
+			assertThat(this.발행된_문장.발행된_쓰기())
+					.as("거부는 1) 앞에서 난다 — update comment 를 냈다가 되돌리지 않는다 "
+							+ "(sp-docs/domain-model.md §6 의 수정 흐름)")
+					.isEmpty();
+		}
+
+		/**
+		 * 검증표 <b>⑤「정상 수정이 낸 쓰기」 → 하나다 — {@code comment} 를 {@code id} 와 {@code deleted} 조건으로
+		 * 고르고 {@code content}·{@code updated_at} 만 싣는다. 전체 컬럼 UPDATE 가 없다</b>
+		 * (sp-docs/domain-model.md §6 의 수정 흐름 1)).
+		 *
+		 * <p>쓰기 문장의 목록을 통째로 세므로 커밋 때의 더티 체킹 UPDATE 가 붙어도 빨개진다. 수집기가 꽂히지
+		 * 않았으면 빈 목록에서 빨개진다.
+		 *
+		 * <p><b>{@code where} 의 조건을 싣는 컬럼보다 먼저 본다.</b> {@code @DynamicUpdate} 를 단 더티 체킹은 작성과
+		 * 같은 초 안에 고치면 {@code updated_at} 을 싣지 않았다 (B-37 실측 — 위 변이에서
+		 * {@code update comment set content=? where id=?}. 감사가 넣은 값이 저장된 값과 같아서일 것으로 본다 —
+		 * {@code updated_at} 을 과거로 둔 ⑥ 에서는 실었다). 컬럼을 먼저 보면 그 변이를 잡는 단언이 초 경계에 달려,
+		 * 조건을 먼저 본다. 컬럼 단언의 설명에는 문장 전체를 싣는다.
+		 */
+		@Test
+		@DisplayName("정상 수정의 쓰기는 comment 를 id 와 deleted 조건으로 고르고 content·updated_at 만 싣는 UPDATE 하나다")
+		void 정상_수정의_쓰기는_조건부_UPDATE_하나다() {
+			Post post = 게시글을_만든다(쓰기_모양_대역);
+			Long 댓글 = 서비스로_댓글을_쓴다(post, "쓰기 모양을 볼 댓글");
+			this.발행된_문장.비운다();
+
+			CommentResponse 응답 = 고친다(댓글, "쓰기 모양을 본 수정");
+
+			assertThat(응답.content()).as("수정이 일어나지 않았다면 아래 단언은 아무것도 보지 못한다")
+					.isEqualTo("쓰기 모양을 본 수정");
+			List<String> 쓰기 = this.발행된_문장.발행된_쓰기();
+			assertThat(쓰기)
+					.as("쓰기는 하나다 — 커밋 때의 더티 체킹 UPDATE 가 붙지 않는다. 수집기가 꽂히지 않았으면 빈 목록이다")
+					.hasSize(1);
+			String 문장 = 쓰기.get(0);
+			assertThat(StatementRecorder.쓰기의_머리(문장)).isEqualTo("update comment");
+			assertThat(문장)
+					.as("id 와 deleted 가 where 의 조건이다 — 지워지지 않은 댓글에만 쓴다 "
+							+ "(sp-docs/domain-model.md §6 의 수정 흐름)")
+					.containsPattern(" where .*\\bid ?= ?\\?")
+					.containsPattern(" where .*\\bdeleted\\b");
+			assertThat(StatementRecorder.갱신하는_컬럼(문장))
+					.as("content 와 updated_at 만 싣는다 — 갱신할 수 있는 컬럼을 모두 싣는 더티 체킹의 UPDATE 가 아니다. "
+							+ "문장: %s", 문장)
+					.containsExactlyInAnyOrder("content", "updated_at");
+		}
+
+		/**
+		 * 검증표 <b>⑥「{@code updated_at} 을 과거로 둔 댓글을 고친다」 → {@code updated_at} 이 바뀐다 — 초로 자른
+		 * 값이다</b>. 1) 은 벌크 UPDATE 라 감사 리스너를 지나지 않으므로 그 값을 문장이 싣는다 — 감사가 쓰는 시각
+		 * 제공자의 값이다 (sp-docs/domain-model.md §1.1). 과거로 두는 것은 같은 초 안의 두 시각이 구별되지 않아서다
+		 * — 작성 직후의 값 그대로면 바뀌었는지를 볼 수 없다.
+		 */
+		@Test
+		@DisplayName("updated_at 을 과거로 둔 댓글을 고치면 updated_at 이 고친 때의 초로 자른 시각으로 바뀐다")
+		void 수정은_updated_at_을_초로_자른_지금으로_바꾼다() {
+			Post post = 게시글을_만든다(갱신_시각_대역);
+			Long 댓글 = 서비스로_댓글을_쓴다(post, "시각을 볼 댓글");
+			this.jdbcTemplate.update("UPDATE comment SET updated_at = ? WHERE id = ?", FIXED_TIME, 댓글);
+			LocalDateTime 고치기_전 = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
+
+			고친다(댓글, "시각을 본 수정");
+
+			LocalDateTime 고친_뒤 = LocalDateTime.now();
+			LocalDateTime 저장된_시각 = 저장된_updated_at(댓글);
+			assertThat(저장된_시각)
+					.as("과거로 둔 updated_at 이 바뀐다 — 벌크 UPDATE 는 감사 리스너를 지나지 않으므로 문장이 싣는다")
+					.isNotEqualTo(FIXED_TIME);
+			assertThat(저장된_시각.getNano())
+					.as("초로 자른 값이다 — 감사가 쓰는 시각과 같은 자르기다 (sp-docs/domain-model.md §1.1)")
+					.isZero();
+			assertThat(저장된_시각).as("고친 때의 시각이다").isBetween(고치기_전, 고친_뒤);
+		}
+
+		// --- 끝 상태 ---
+
+		/** ①·③ 의 끝 상태 — 404 {@code CM001}, 그 댓글은 지운 채 내용이 그대로, 집계가 활성 댓글 수와 같다. */
+		private void 댓글_삭제의_끝_상태다(Post post, Long 댓글, String 원래_내용, Throwable 거부) {
+			assertThat(거부)
+					.as("확인 뒤에 지워진 댓글은 고칠 수 없다 — 경합에서도 404 CM001 이다 "
+							+ "(sp-docs/requirements/board.md §5 규칙 10)")
+					.isInstanceOf(BusinessException.class)
+					.extracting(e -> ((BusinessException) e).getErrorCode())
+					.isEqualTo(ErrorCode.COMMENT_NOT_FOUND);
+			assertThat(삭제됐다(댓글)).as("수정이 지운 댓글을 되살리지 않는다").isTrue();
+			assertThat(내용(댓글)).as("지운 댓글의 내용이 바뀌지 않는다").isEqualTo(원래_내용);
+			assertThat(커밋된_집계(post.getId()))
+					.as("comment_count 가 활성 댓글 수와 같다 (sp-docs/domain-model.md §5·§6)")
+					.isEqualTo(활성_댓글_수(post.getId()));
+		}
+
+		/**
+		 * ②·③ 의 끝 상태 — 끼운 글 삭제가 커밋됐고, 404 {@code CM001}({@code P001} 이 아니다), 그 글에 활성 댓글이
+		 * 없고 그 댓글의 내용이 그대로다.
+		 */
+		private void 글_삭제의_끝_상태다(Post post, Long 댓글, String 원래_내용, Throwable 거부) {
+			assertThat(글이_삭제됐다(post.getId())).as("끼운 글 삭제가 커밋됐다").isTrue();
+			assertThat(거부)
+					.as("수정은 글을 보지 않는다 — 글 삭제의 연쇄로 지워진 댓글도 404 CM001 이고 P001 이 아니다 "
+							+ "(sp-docs/requirements/board.md §5 규칙 10)")
+					.isInstanceOf(BusinessException.class)
+					.extracting(e -> ((BusinessException) e).getErrorCode())
+					.isEqualTo(ErrorCode.COMMENT_NOT_FOUND);
+			assertThat(활성_댓글_수(post.getId()))
+					.as("지워진 글 아래에 활성 댓글이 남지 않는다 (sp-docs/requirements/board.md §5 규칙 3)")
+					.isZero();
+			assertThat(내용(댓글)).as("지운 댓글의 내용이 바뀌지 않는다").isEqualTo(원래_내용);
+		}
+
+		/**
+		 * ③ 의 가드. 끼운 삭제가 쓰고 커밋까지 끝났고, 그 커밋을 훅이 돌아간 뒤 — 수정이 {@code update comment} 를
+		 * 보낸 뒤 — 에 시작했으며, 수정은 그 커밋이 시작된 뒤에 끝났다. 끝 상태만 보면 커밋이 그 UPDATE 보다 먼저 된
+		 * 실행도 녹색이라 ③ 이 조용히 ①·② 가 된다 (sp-docs/plan/phase2-board.md B-37 의 ③). 마지막 단언은 수정의
+		 * UPDATE 가 삭제가 쥔 행의 락을 기다렸다는 것이다 — 락이 없으면 수정은 커밋을 시작하기 {@link #커밋_지연_밀리초}
+		 * 전에 끝난다.
+		 */
+		private void 끼운_삭제를_기다린_뒤다(미룬_커밋 끼운_삭제, long 수정이_끝난_시각, Throwable 거부) {
+			assertThat(끼운_삭제.끝날_때까지_기다린다())
+					.as("끼운 삭제가 쓰고 커밋까지 끝나야 이 측정이 창을 본다. 수정이 던진 것: %s", 거부)
+					.isNull();
+			assertThat(끼운_삭제.커밋을_시작한_시각() - 끼운_삭제.훅이_돌아간_시각())
+					.as("끼운 삭제의 커밋은 훅이 돌아간 뒤 — 수정이 update comment 를 보낸 뒤 — 에 시작했다")
+					.isPositive();
+			assertThat(수정이_끝난_시각 - 끼운_삭제.커밋을_시작한_시각())
+					.as("수정은 끼운 삭제가 커밋을 시작한 뒤에 끝났다 — 그 커밋을 기다렸다")
+					.isPositive();
+		}
+
+		// --- 끼워넣기 도구 ---
+
+		/**
+		 * ①·② 의 끼워넣기. 이 스레드의 수정이 {@code update comment} 를 내기 직전에 {@code 삭제} 를 다른 스레드에서
+		 * 커밋까지 돌린다 — 판정 읽기는 끝났고 아직 쓰기가 없는 자리다. 끼운 삭제도 {@code update comment} 를 내므로
+		 * 훅이 그 스레드에서도 불린다 — 수정하는 스레드에서만 끼운다. 돌려준 값은 끼운 삭제가 커밋까지 끝났는지다.
+		 * 끝나지 않거나 실패하면 훅이 {@link IllegalStateException} 을 던지고 수정이 그것으로 끝난다.
+		 */
+		private AtomicBoolean 수정의_쓰기_직전에_끼운다(Runnable 삭제) {
+			Thread 수정_스레드 = Thread.currentThread();
+			AtomicBoolean 끝났다 = new AtomicBoolean();
+			this.발행된_문장.훅을_건다(sql -> sql.startsWith("update comment"), () -> {
+				if (Thread.currentThread() == 수정_스레드) {
+					다른_스레드에서_커밋까지_돌린다(삭제);
+					끝났다.set(true);
+				}
+			});
+			return 끝났다;
+		}
+
+		/**
+		 * ③ 의 끼워넣기. 이 스레드의 수정이 {@code update comment} 를 내기 직전에, 다른 스레드의 바깥 트랜잭션에서
+		 * {@code 삭제} 를 돌려 쓰게 하고 커밋은 미룬다. 서비스의 삭제는 {@code @Transactional} 이라 그 바깥
+		 * 트랜잭션에 참여하고, 바깥 트랜잭션이 끝날 때 커밋된다. 훅은 그 쓰기를 기다렸다 돌아가고, 다른 스레드는
+		 * 훅이 돌아간 뒤 {@link #커밋_지연_밀리초} 를 쉬고 커밋한다 — 수정의 {@code update comment} 는 그 사이에
+		 * 나가 삭제가 쥔 행의 락을 기다린다. 수정하는 스레드에서만 끼운다 — 위 도구와 같은 까닭이다.
+		 */
+		private 미룬_커밋 수정의_쓰기_직전에_쓰고_커밋을_미룬다(Runnable 삭제) {
+			Thread 수정_스레드 = Thread.currentThread();
+			TransactionTemplate 바깥_트랜잭션 = new TransactionTemplate(this.transactionManager);
+			미룬_커밋 끼운_삭제 = new 미룬_커밋();
+			this.발행된_문장.훅을_건다(sql -> sql.startsWith("update comment"), () -> {
+				if (Thread.currentThread() != 수정_스레드) {
+					return;
+				}
+				CountDownLatch 썼다 = new CountDownLatch(1);
+				CountDownLatch 훅이_돌아간다 = new CountDownLatch(1);
+				끼운_삭제.결과 = 끼운_삭제.다른_스레드.submit(() -> 바깥_트랜잭션.executeWithoutResult(status -> {
+					삭제.run();
+					썼다.countDown();
+					기다린다(훅이_돌아간다, "훅이 돌아가지 않았다 — 끼운 삭제의 커밋을 수정의 쓰기 뒤로 미룰 수 없다");
+					쉰다(커밋_지연_밀리초);
+					끼운_삭제.커밋을_시작한_시각.set(System.nanoTime());
+				}));
+				기다린다(썼다, "끼운 삭제가 쓰지 않았다 — 이 측정은 커밋을 기다리는 수정을 볼 수 없다");
+				끼운_삭제.훅이_돌아간_시각.set(System.nanoTime());
+				훅이_돌아간다.countDown();
+			});
+			return 끼운_삭제;
+		}
+
+		/**
+		 * 서비스의 삭제를 다른 스레드에서 돌리고 커밋까지 기다린다. <b>다른 스레드여야 한다</b> — 부르는 스레드에는
+		 * 수정의 트랜잭션이 묶여 있어 같은 스레드의 호출은 그 트랜잭션에 참여한다. 끝나지 않거나 실패하면
+		 * {@link IllegalStateException} 으로 터진다.
+		 */
+		private void 다른_스레드에서_커밋까지_돌린다(Runnable 삭제) {
+			ExecutorService 다른_스레드 = Executors.newSingleThreadExecutor();
+			try {
+				다른_스레드.submit(삭제).get(대기_한도_초, TimeUnit.SECONDS);
+			}
+			catch (InterruptedException | ExecutionException | TimeoutException ex) {
+				throw new IllegalStateException("끼운 삭제가 커밋되지 않았다 — 이 측정은 창을 볼 수 없다", ex);
+			}
+			finally {
+				다른_스레드.shutdownNow();
+			}
+		}
+
+		private void 기다린다(CountDownLatch 신호, String 실패하면) {
+			try {
+				if (!신호.await(대기_한도_초, TimeUnit.SECONDS)) {
+					throw new IllegalStateException(실패하면);
+				}
+			}
+			catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException(실패하면, ex);
+			}
+		}
+
+		private void 쉰다(long 밀리초) {
+			try {
+				Thread.sleep(밀리초);
+			}
+			catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException("끼운 삭제의 커밋을 미루는 동안 끊겼다", ex);
+			}
+		}
+
+		/**
+		 * ③ 의 끼운 삭제. 시각은 {@link System#nanoTime()} 이고 0 이면 그 자리에 닿지 않았다. 다른 스레드는 훅이
+		 * 돌 때 삭제를 넘겨받고, {@link #끝날_때까지_기다린다()} 가 닫는다.
+		 */
+		private final class 미룬_커밋 {
+
+			private final ExecutorService 다른_스레드 = Executors.newSingleThreadExecutor();
+
+			private final AtomicLong 훅이_돌아간_시각 = new AtomicLong();
+
+			private final AtomicLong 커밋을_시작한_시각 = new AtomicLong();
+
+			private volatile Future<?> 결과;
+
+			long 훅이_돌아간_시각() {
+				return this.훅이_돌아간_시각.get();
+			}
+
+			long 커밋을_시작한_시각() {
+				return this.커밋을_시작한_시각.get();
+			}
+
+			/** 끼운 삭제가 끝나기를 기다린다. 커밋까지 끝났으면 {@code null}, 아니면 그 까닭이다. */
+			Throwable 끝날_때까지_기다린다() {
+				try {
+					if (this.결과 == null) {
+						return new IllegalStateException("훅이 돌지 않았다 — 수정이 update comment 를 내지 않았다");
+					}
+					this.결과.get(대기_한도_초 * 3L, TimeUnit.SECONDS);
+					return null;
+				}
+				catch (ExecutionException ex) {
+					return ex.getCause();
+				}
+				catch (InterruptedException | TimeoutException ex) {
+					return ex;
+				}
+				finally {
+					this.다른_스레드.shutdownNow();
+				}
+			}
+
+		}
+
+		// --- 픽스처 ---
+
+		private CommentResponse 고친다(Long commentId, String content) {
+			return this.commentService.update(commentId, user(댓글_작성자), new CommentUpdateRequest(content));
+		}
+
+		private Post 게시글을_만든다(long writerId) {
+			return this.postRepository.saveAndFlush(Post.builder()
+					.writerId(writerId)
+					.writerNickname("글작성자")
+					.title("수정 대상")
+					.content("본문")
+					.build());
+		}
+
+		/** 최상위 댓글을 서비스로 쓴다 — 집계가 오른다. 돌려주는 것은 댓글의 {@code id} 다. */
+		private Long 서비스로_댓글을_쓴다(Post post, String content) {
+			return this.commentService.create(
+					post.getId(), 댓글_작성자, new CommentCreateRequest(content, null)).id();
+		}
+
+		/** JPA 를 거치지 않고 커밋된 값을 읽는다. 다른 스레드가 커밋한 것을 봐야 한다. */
+		private int 커밋된_집계(Long postId) {
+			Integer count = this.jdbcTemplate.queryForObject(
+					"SELECT comment_count FROM post WHERE id = ?", Integer.class, postId);
+			return count == null ? 0 : count;
+		}
+
+		private int 활성_댓글_수(Long postId) {
+			Integer count = this.jdbcTemplate.queryForObject(
+					"SELECT COUNT(*) FROM comment WHERE post_id = ? AND deleted = FALSE",
+					Integer.class, postId);
+			return count == null ? 0 : count;
+		}
+
+		private boolean 삭제됐다(Long commentId) {
+			Boolean deleted = this.jdbcTemplate.queryForObject(
+					"SELECT deleted FROM comment WHERE id = ?", Boolean.class, commentId);
+			return Boolean.TRUE.equals(deleted);
+		}
+
+		private String 내용(Long commentId) {
+			return this.jdbcTemplate.queryForObject(
+					"SELECT content FROM comment WHERE id = ?", String.class, commentId);
+		}
+
+		private LocalDateTime 저장된_updated_at(Long commentId) {
+			return this.jdbcTemplate.queryForObject(
+					"SELECT updated_at FROM comment WHERE id = ?", LocalDateTime.class, commentId);
+		}
+
+		private boolean 글이_삭제됐다(Long postId) {
+			Boolean deleted = this.jdbcTemplate.queryForObject(
+					"SELECT deleted FROM post WHERE id = ?", Boolean.class, postId);
+			return Boolean.TRUE.equals(deleted);
+		}
+
+	}
+
 	/** {@link 답글} 의 자리 픽스처. 둔 것은 {@code 자리_픽스처를_둔다} 의 주석에 있다. */
 	private record 자리_픽스처(
 			Post post,
@@ -2585,6 +3184,24 @@ class CommentServiceTest {
 			return "update".equals(낱말[0])
 					? 낱말[0] + " " + 낱말[1]
 					: 낱말[0] + " " + 낱말[1] + " " + 낱말[2];
+		}
+
+		/**
+		 * 정규화된 {@code update <테이블> [별칭] set … [where …]} 문장이 싣는 컬럼 이름들. 문장의 차례이고 별칭
+		 * 접두어({@code c1_0.})를 뗀다. {@code set} 이 없으면 {@link IllegalArgumentException} 이다.
+		 */
+		static List<String> 갱신하는_컬럼(String 정규화된_UPDATE) {
+			int set = 정규화된_UPDATE.indexOf(" set ");
+			if (set < 0) {
+				throw new IllegalArgumentException("set 절이 없다: " + 정규화된_UPDATE);
+			}
+			int where = 정규화된_UPDATE.indexOf(" where ", set);
+			String 대입들 = 정규화된_UPDATE.substring(
+					set + " set ".length(), where < 0 ? 정규화된_UPDATE.length() : where);
+			return Arrays.stream(대입들.split(","))
+					.map(대입 -> 대입.split("=")[0].trim())
+					.map(컬럼 -> 컬럼.substring(컬럼.lastIndexOf('.') + 1))
+					.toList();
 		}
 
 		private static String 정규화(String sql) {

@@ -16,11 +16,13 @@ import com.example.board.global.security.LoginMember;
 import com.example.board.post.entity.Post;
 import com.example.board.post.repository.PostRepository;
 import com.example.board.post.support.PostReader;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.auditing.DateTimeProvider;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -85,6 +87,14 @@ public class CommentService {
 	private final MemberClient memberClient;
 
 	/**
+	 * 수정이 싣는 {@code updated_at} 의 출처. <b>감사({@code BaseTimeEntity})가 쓰는 그 시각 제공자다</b> —
+	 * {@code JpaConfig} 의 {@code auditingDateTimeProvider}, 초로 자른 앱 시계 (sp-docs/domain-model.md §1.1).
+	 * 수정의 쓰기는 벌크 UPDATE 라 감사 리스너를 지나지 않으므로 그 값을 여기서 받아 문장에 싣는다 — 서비스에서
+	 * 시각을 새로 만들면 자르기가 두 곳이 된다 (sp-docs/plan/phase2-board.md B-37).
+	 */
+	private final DateTimeProvider auditingDateTimeProvider;
+
+	/**
 	 * 작성의 DB 트랜잭션. <b>{@code @Transactional} 로 메서드 전체를 감쌀 수 없어서</b> 템플릿을
 	 * 쓴다 — 감싸면 원격 호출이 그 안으로 들어간다. 메서드를 둘로 쪼개 한쪽에만 애노테이션을
 	 * 붙이는 방법은 자기 호출이라 프록시를 지나지 않아 <b>경계가 아예 생기지 않는다.</b>
@@ -97,12 +107,14 @@ public class CommentService {
 			PostReader postReader,
 			PostRepository postRepository,
 			MemberClient memberClient,
+			DateTimeProvider auditingDateTimeProvider,
 			PlatformTransactionManager transactionManager) {
 
 		this.commentRepository = commentRepository;
 		this.postReader = postReader;
 		this.postRepository = postRepository;
 		this.memberClient = memberClient;
+		this.auditingDateTimeProvider = auditingDateTimeProvider;
 		this.insertTransaction = new TransactionTemplate(transactionManager);
 	}
 
@@ -304,14 +316,55 @@ public class CommentService {
 	 * (§4.4). 타인의 삭제된 댓글도 {@code CM001} 이고 {@code CM002} 가 아니다. 정보 노출이
 	 * 아니다: 댓글 목록이 비로그인에 열려 있어 존재 여부는 이미 공개 정보이고 (§4.2), 403 을
 	 * 먼저 내보내면 공개 조회와 어긋난 두 답이 나간다.
+	 *
+	 * <p><b>흐름은 sp-docs/domain-model.md §6 의 수정 흐름이다</b> — 0) 댓글 확인(404 {@code CM001}) → 작성자인가
+	 * (403 {@code CM002}), 1) {@code deleted = false} 를 조건으로 건 UPDATE
+	 * ({@link CommentRepository#updateContentIfActive}). <b>0) 은 잠그지 않는 읽기다</b> — 판정 뒤 쓰기 전에 그
+	 * 댓글이 지워지거나, 그 글이 지워져 연쇄로 함께 지워질 수 있다. <b>그래서 1) 의 영향 행 수가 최종 판정이다</b> —
+	 * 0 행이면 404 {@code CM001} 이고 쓴 것이 없다 (sp-docs/requirements/board.md §5 규칙 10 — 지운 댓글은 고칠
+	 * 수 없고, 수정이 지운 댓글을 되살리지 않는다). 글이 지워진 경우도 {@code P001} 이 아니라 {@code CM001} 이다 —
+	 * 수정은 글을 보지 않고, 지운 글의 댓글은 순차에서도 연쇄로 지워져 {@code CM001} 이다. 작성의 경합이
+	 * {@code P001} 인 것은 작성의 판정이 글부터 보기 때문이다 (sp-docs/requirements/board.md §12).
+	 *
+	 * <p><b>0) 을 없애지 않는다</b> — 404 와 403 을 가르려면 행을 읽어야 하고 (§4.4), 거부가 1) 에 닿지 않아 쓰기를
+	 * 내지 않는다. 작성자 판정을 1) 뒤로 옮기면 응답은 그대로 403 {@code CM002} 이지만 남의 댓글의 거부가
+	 * {@code update comment} 를 냈다가 되돌린다 — {@code CommentServiceTest} 의 B-37 중첩 클래스가 거부의 문장을
+	 * 본다.
+	 *
+	 * <p><b>읽어 둔 엔티티를 고쳐 더티 체킹으로 저장하지 않는다.</b> {@code Comment} 의 더티 체킹 UPDATE 는 갱신할
+	 * 수 있는 컬럼을 모두 싣고 {@code where} 에 {@code id} 만 걸어, 판정 뒤에 커밋된 삭제를 판정이 읽은
+	 * {@code deleted = false} 로 되돌린다 — B-37 이 고치기 전의 이 메서드가 그랬다 (같은 중첩 클래스가 그 창을
+	 * 잰다). 바뀐 컬럼만 싣는 설정을 다는 것으로는 되살리지는 않지만 지운 댓글의 수정이 200 이고 그 내용이 바뀐다
+	 * (sp-docs/domain-model.md §6 의 수정 흐름, 2026-12-08 {@code D-49}).
+	 *
+	 * <p><b>{@code updated_at} 은 1) 이 싣는다</b> — 벌크 UPDATE 는 감사 리스너를 지나지 않는다. 값은 감사가 쓰는
+	 * 시각 제공자의 것이다 ({@link #auditingDateTimeProvider}). 같은 내용으로 고쳐도 1) 을 낸다 — 바뀌는 것은
+	 * {@code updated_at} 뿐이다.
+	 *
+	 * <p><b>응답은 0) 이 읽은 엔티티로 만든다</b> — 1) 이 영속성 컨텍스트를 비워 떼어 낸 사본에 새 내용을 얹는다
+	 * ({@code Comment.update}). 떼어 낸 사본이라 그 변경은 저장되지 않는다 — 비우지 않으면 커밋 때 더티 체킹의
+	 * 전체 컬럼 UPDATE 가 하나 더 나간다 ({@link CommentRepository#updateContentIfActive}). 응답의 모양은 그대로다.
+	 *
+	 * <p><b>MySQL 의 반복 읽기에서 1) 은 0) 의 스냅숏에 묶이지 않는다</b> — sp-docs/domain-model.md §6 의 수정
+	 * 흐름이 인용한 MySQL 8.0 Reference Manual 17.7.2.3 의 Note(DML 은 막 커밋된 행에 닿을 수 있다)가 근거이고
+	 * 실 MySQL 에서 재지 않았다. 그래서 1) 이 0) 뒤에 커밋된 삭제를 보고 0 행일 것으로 본다(추론). H2(READ
+	 * COMMITTED)에서 이 창에 삭제를 끼운 결과는 {@code CommentServiceTest} 의 B-37 중첩 클래스가 잰다 — 쓰고 커밋하지
+	 * 않은 삭제는 1) 이 그 커밋을 기다린 뒤 0 행을 본다.
 	 */
 	@Transactional
 	public CommentResponse update(Long id, LoginMember loginMember, CommentUpdateRequest request) {
+		// 0) 잠그지 않는 확인. 순차의 거부는 모두 여기서 난다 — 쓰기 전이다
 		Comment comment = getActiveById(id);
 		validateWriter(comment, loginMember);
 
-		comment.update(request.content());
+		// 1) 판정과 쓰기가 한 문장이다. 0행이면 0) 뒤에 댓글이 지워졌다(글 삭제의 연쇄 포함) — 쓴 것이 없다
+		LocalDateTime updatedAt = LocalDateTime.from(this.auditingDateTimeProvider.getNow().orElseThrow());
+		if (this.commentRepository.updateContentIfActive(comment.getId(), request.content(), updatedAt) == 0) {
+			throw new BusinessException(ErrorCode.COMMENT_NOT_FOUND);
+		}
 
+		// 1) 이 비워 떼어 낸 사본에 새 내용을 얹어 응답만 만든다 — 저장되지 않는다
+		comment.update(request.content());
 		return CommentResponse.from(comment);
 	}
 
