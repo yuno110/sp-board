@@ -2,6 +2,7 @@ package com.example.board.comment.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.BDDMockito.given;
@@ -27,6 +28,7 @@ import com.example.board.global.error.ErrorCode;
 import com.example.board.global.security.LoginMember;
 import com.example.board.post.entity.Post;
 import com.example.board.post.repository.PostRepository;
+import com.example.board.post.service.PostService;
 import com.example.board.support.PhysicalCommitRecorder;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -56,6 +58,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.orm.jpa.HibernatePropertiesCustomizer;
@@ -1564,13 +1568,19 @@ class CommentServiceTest {
 	 *
 	 * <h2>창에 끼워 넣는 측정 — H2 에서 본 것과 넘긴 것</h2>
 	 *
-	 * <p>같은 부모에 대한 동시 답글과, 답글의 부모 확인 뒤에 커밋되는 부모 삭제를 H2 에서 끼워 넣어
-	 * 잰다. 실 MySQL 의 측정은 sp-docs/plan/phase2-frontend-integration.md 의 I-07 이다 —
-	 * sp-docs/plan/phase2-board.md §4.1 의 「동시 답글, 같은 부모에 대한 답글 작성과 부모 삭제 —
-	 * 교착과 집계」 줄이 넘겼다. <b>교착은 여기서 재지 않는다.</b> sp-docs/domain-model.md §6 의
-	 * 블록인용은 「답글 작성({@code post} → 부모 행의 FK 공유 락)」 과 반대 순서가 교착할 것으로
-	 * 보았다(추정). H2 가 FK 검사에 같은 락을 거는지 확인하지 않았으므로, 여기서 교착이 나지 않는
-	 * 것은 MySQL 에 대해 말해 주는 것이 없다.
+	 * <p>같은 부모에 대한 동시 답글과, 작성의 확인 뒤·첫 쓰기 전에 커밋되는 부모 삭제·글 삭제를 H2 에서
+	 * 끼워 넣어 잰다. sp-docs/plan/phase2-board.md <b>B-36</b> 의 검증표 ①~⑤ 가 여기다 — 그 창이
+	 * 닫혔는지(①~③), 창을 닫는 잠금 읽기의 문장(④), 순차의 거부가 첫 쓰기 전에 나는지(⑤)를 본다
+	 * (sp-docs/requirements/board.md §12, sp-docs/domain-model.md §6 의 작성 흐름). <b>④ 가 필요한
+	 * 까닭</b> — 테스트의 H2(READ COMMITTED)에서는 매 문장이 커밋된 값을 읽어 잠그지 않는 재확인도 ① 을
+	 * 지난다 (2026-12-08 {@code D-48} 이 사본에서 쟀다). 행위 테스트만으로는 잠금이 빠진 구현이 산다.
+	 *
+	 * <p>실 MySQL 의 측정은 sp-docs/plan/phase2-frontend-integration.md 의 I-07 이다 — 2026-11-19 에 같은
+	 * 부모의 동시 답글과 답글 작성·부모 삭제의 겹침에서 교착이 없었다 (sp-board {@code 7dab3bd} 의 커밋
+	 * 메시지). 그때의 작성에는 부모의 잠금 읽기가 없었고, 더한 뒤의 실 MySQL 은 재지 않았다
+	 * (sp-docs/domain-model.md §6). <b>교착은 여기서 재지 않는다.</b> H2 가 FK 검사에 MySQL 과 같은 락을
+	 * 거는지 확인하지 않았고, H2 의 Dialect 는 공유 락({@code PESSIMISTIC_READ})을 {@code for update} 로
+	 * 그린다 — 여기서 교착이 나지 않는 것은 MySQL 에 대해 말해 주는 것이 없다.
 	 *
 	 * <p>픽스처 글의 {@code writerId} 는 1311~1339 를 쓴다. 2026-11-17 에 테스트 소스 전체에서 그
 	 * 대역을 쓰는 곳이 없는 것을 확인하고 골랐다. 바깥 클래스의 {@code @AfterEach} 가 지우는 대역이
@@ -1610,6 +1620,16 @@ class CommentServiceTest {
 
 		private static final long 다른_글_대역 = 1321L;
 
+		private static final long 글_창_대역 = 1322L;
+
+		private static final long 답글_글_창_대역 = 1323L;
+
+		private static final long 잠금_읽기_대역 = 1324L;
+
+		private static final long 순차_거부_대역 = 1325L;
+
+		private static final long 순차_거부_다른_글_대역 = 1326L;
+
 		/** 동시 요청 수. 둘 이상이어야 읽기들이 모두 쓰기보다 먼저인 끼워넣기가 생긴다. */
 		private static final int 동시_요청 = 3;
 
@@ -1624,6 +1644,10 @@ class CommentServiceTest {
 
 		@Autowired
 		private PostRepository postRepository;
+
+		/** 창에 끼우는 글 삭제의 실제 경로다 ({@link #글_확인_뒤에_지워진_글에는_댓글이_생기지_않는다()}). */
+		@Autowired
+		private PostService postService;
 
 		/**
 		 * 바깥 클래스의 {@code @MockitoBean} 이 이 컨텍스트에도 상속된다. 바깥 인스턴스의 필드가 아니라
@@ -1956,52 +1980,226 @@ class CommentServiceTest {
 		}
 
 		/**
-		 * 완료 기준 <b>「부모 확인과 커밋 사이의 창은 닫지 않는다」</b>. 답글이 부모를 활성으로 확인한
-		 * 뒤, 첫 쓰기 직전에 다른 트랜잭션이 그 부모를 지우고 커밋한다. 답글은 생기고, 부모는 지워졌지만
-		 * 활성 답글이 있어 목록에 자리로 남는다 — sp-docs/requirements/board.md §12 가 「삭제된 댓글에
-		 * 답글 불가」 를 보장이 아니라 통상 동작으로 둔 결과다. 집계는 답글을 포함한 활성 댓글 수와 같다.
+		 * sp-docs/plan/phase2-board.md B-36 검증표 <b>①「답글의 부모 확인 뒤 첫 쓰기 전에, 다른 스레드가 실제
+		 * 삭제 경로로 그 부모를 지우고 커밋한다」 → 404 {@code CM001}, 그 답글의 행이 없다, 부모는
+		 * {@code deleted}, {@code comment_count} 가 활성 댓글 수와 같다</b> — 「삭제된 댓글에는 새 답글을 달 수
+		 * 없다」 는 보장이다 (sp-docs/requirements/board.md §12, 2026-12-08 {@code D-48}).
 		 *
-		 * <p>끼우는 삭제는 실제 삭제 경로({@code CommentService.delete})다. 그 삭제도 {@code update
-		 * post} 를 내므로 훅이 그 스레드에서도 불린다 — 답글을 쓰는 스레드에서만 끼운다.
+		 * <p><b>B-22 의 창 테스트를 뒤집은 것이다.</b> 그 테스트는 B-22 의 완료 기준 「부모 확인과 커밋 사이의
+		 * 창은 닫지 않는다」 를 고정했다 — 같은 끼워넣기에서 답글이 생기고 지운 부모가 자리로 남았다.
+		 * {@code D-48} 이 그 기준을 거뒀고(sp-docs/plan/phase2-board.md B-22 의 블록인용), 작성은 증가 뒤·INSERT
+		 * 앞에서 부모를 잠금 읽기로 다시 본다 (sp-docs/domain-model.md §6 의 작성 흐름 2)). 끼우는 삭제는 실제
+		 * 삭제 경로({@code CommentService.delete})다. 집계 단언은 {@code CM001} 이 그 요청의 증가를 되돌리는지
+		 * 본다 — 끼운 삭제가 집계를 0 으로 내린 뒤 이 요청의 증가가 1 로 올린다.
 		 *
-		 * <p><b>부모 확인을 집계 증가 뒤로 옮기면 이 테스트가 빨개진다</b> — 사본에서 그렇게 옮기자
-		 * 답글이 404 {@code CM001} 로 끝났다 (2026-11-17 B-22 실측). 그래서 이 테스트는 확인이 첫
-		 * 쓰기보다 앞이라는 것도 지킨다 — 그 순서의 이유는 {@code CommentService.create} 가 적는다.
+		 * <p><b>이 테스트는 잠그지 않는 재확인을 가르지 못한다</b> — H2 의 READ COMMITTED 에서는 그 재확인도
+		 * 커밋된 삭제를 본다. 그것은 {@link #답글_작성은_증가_뒤에_부모를_잠금_읽기로_다시_본다()} 가 본다.
+		 * 재확인을 빼거나, 이미 읽은 부모를 {@code EntityManager.find(…, PESSIMISTIC_WRITE)} 로 다시 찾아
+		 * {@code isDeleted()} 로 판정한 변이에서는 답글이 생겨 여기서 빨갰다 (B-36 실측).
 		 */
 		@Test
-		@DisplayName("부모 확인 뒤 커밋 전에 부모가 지워지면 답글이 생기고 부모는 자리로 남으며 집계가 맞다")
-		void 부모_확인_뒤에_지워진_부모_아래에_답글이_생긴다() {
+		@DisplayName("부모 확인 뒤 첫 쓰기 전에 부모가 지워지면 답글은 404 CM001 이고 그 행이 없으며 집계가 활성 댓글 수와 같다")
+		void 부모_확인_뒤에_지워진_부모에는_답글이_생기지_않는다() {
 			Post post = 게시글을_만든다(창_대역);
 			Comment 부모 = 서비스로_작성한_댓글(post, "곧 지워질 부모");
-			Thread 답글_스레드 = Thread.currentThread();
-			AtomicBoolean 끼운_삭제가_끝났다 = new AtomicBoolean();
-			this.발행된_문장.훅을_건다(sql -> sql.startsWith("update post"), () -> {
-				if (Thread.currentThread() == 답글_스레드) {
-					다른_스레드에서_지운다(부모);
-					끼운_삭제가_끝났다.set(true);
-				}
-			});
+			AtomicBoolean 끼운_삭제가_끝났다 = 작성의_첫_쓰기_직전에_끼운다(
+					() -> this.commentService.delete(부모.getId(), user(댓글_작성자)));
 
-			CommentResponse 답 = this.commentService.create(post.getId(), 댓글_작성자,
-					new CommentCreateRequest("창 안의 답글", 부모.getId()));
+			Throwable 거부 = catchThrowable(() -> this.commentService.create(post.getId(), 댓글_작성자,
+					new CommentCreateRequest("창 안의 답글", 부모.getId())));
 
 			assertThat(끼운_삭제가_끝났다)
-					.as("부모 삭제가 답글의 부모 확인 뒤, 첫 쓰기 전에 커밋돼야 이 측정이 창을 본다")
+					.as("부모 삭제가 답글의 부모 확인 뒤, 첫 쓰기 전에 커밋돼야 이 측정이 창을 본다. 작성이 던진 것: %s",
+							거부)
 					.isTrue();
 			assertThat(삭제됐다(부모.getId())).as("끼운 삭제가 커밋됐다").isTrue();
-			assertThat(답.parentId()).isEqualTo(부모.getId());
+			assertThat(거부)
+					.as("확인 뒤에 지워진 부모에는 답글을 달 수 없다 (sp-docs/requirements/board.md §12)")
+					.isInstanceOf(BusinessException.class)
+					.extracting(e -> ((BusinessException) e).getErrorCode())
+					.isEqualTo(ErrorCode.COMMENT_NOT_FOUND);
+			assertThat(답글_행_수(부모.getId()))
+					.as("그 답글의 행이 없다 — 지워진 부모 아래에 새 댓글이 생기지 않는다")
+					.isZero();
 			int 활성_댓글 = 활성_댓글_수(post.getId());
-			assertThat(활성_댓글).as("활성 댓글은 그 답글 하나다").isEqualTo(1);
 			assertThat(커밋된_집계(post.getId()))
-					.as("부모의 −1 과 답글의 +1 이 둘 다 남는다 (sp-docs/domain-model.md §5)")
+					.as("CM001 이면 그 요청의 증가가 되돌아간다 — comment_count 가 활성 댓글 수와 같다 "
+							+ "(sp-docs/domain-model.md §5·§6)")
 					.isEqualTo(활성_댓글);
-			assertThat(목록(post)).singleElement()
-					.satisfies(item -> {
-						assertThat(item.id()).isEqualTo(부모.getId());
-						assertThat(item.deleted()).as("지운 부모는 자리로 남는다").isTrue();
-						assertThat(item.replies()).extracting(CommentResponse::id)
-								.containsExactly(답.id());
-					});
+		}
+
+		/**
+		 * B-36 검증표 <b>②「최상위 댓글의 글 확인 뒤 첫 쓰기 전에, 다른 스레드가 실제 삭제 경로로 그 글을
+		 * 지우고 커밋한다」 → 404 {@code P001}, 그 글에 활성 댓글이 없다</b>. 증가 문장이 글의
+		 * {@code deleted = false} 를 조건으로 가져 0 행이다 ({@code PostRepository.increaseCommentCount},
+		 * sp-docs/domain-model.md §6 의 작성 흐름 1)). 끼우는 삭제는 실제 삭제 경로({@code PostService.delete})다.
+		 *
+		 * <p>그 조건이 없던 코드에서는 댓글이 생겨 지워진 글 아래에 활성으로 남았다 — 2026-11-17 B-22 가 사본의
+		 * 프로브로 재고 그 작성 경로의 주석에만 적었던 창이다 (sp-docs/requirements/board.md §12).
+		 */
+		@Test
+		@DisplayName("글 확인 뒤 첫 쓰기 전에 글이 지워지면 최상위 댓글은 404 P001 이고 그 글에 활성 댓글이 없다")
+		void 글_확인_뒤에_지워진_글에는_댓글이_생기지_않는다() {
+			Post post = 게시글을_만든다(글_창_대역);
+			AtomicBoolean 끼운_삭제가_끝났다 = 작성의_첫_쓰기_직전에_끼운다(
+					() -> this.postService.delete(post.getId(), user(글_창_대역)));
+
+			Throwable 거부 = catchThrowable(() -> this.commentService.create(post.getId(), 댓글_작성자,
+					new CommentCreateRequest("창 안의 최상위 댓글", null)));
+
+			assertThat(끼운_삭제가_끝났다)
+					.as("글 삭제가 작성의 글 확인 뒤, 첫 쓰기 전에 커밋돼야 이 측정이 창을 본다. 작성이 던진 것: %s", 거부)
+					.isTrue();
+			assertThat(글이_삭제됐다(post.getId())).as("끼운 삭제가 커밋됐다").isTrue();
+			assertThat(거부)
+					.as("확인 뒤에 지워진 글에는 댓글을 달 수 없다 (sp-docs/requirements/board.md §12)")
+					.isInstanceOf(BusinessException.class)
+					.extracting(e -> ((BusinessException) e).getErrorCode())
+					.isEqualTo(ErrorCode.POST_NOT_FOUND);
+			assertThat(활성_댓글_수(post.getId()))
+					.as("지워진 글 아래에 새 활성 댓글이 생기지 않는다")
+					.isZero();
+		}
+
+		/**
+		 * B-36 검증표 <b>③「② 와 같은 끼워넣기로 답글을 쓴다 — 글 삭제가 부모도 지운다」 → 404 {@code P001}
+		 * — {@code CM001} 이 아니다, 그 답글의 행이 없다</b>. 글을 지우면 부모도 함께 지워지지만
+		 * (sp-docs/requirements/board.md §5 규칙 3) §12 의 판정 순서대로 {@code P001} 이 먼저다 — 증가가 0 행이라
+		 * 부모의 잠금 읽기에 닿지 않는다. 증가 문장에서 글의 {@code deleted} 조건을 뺀 변이에서는 잠금 읽기가
+		 * 연쇄로 지워진 부모를 보고 {@code CM001} 이 되어 여기서 빨갰다 — 같은 변이에서 ② 는 최상위 댓글이
+		 * 생겨 빨갰다 (B-36 실측).
+		 */
+		@Test
+		@DisplayName("답글의 확인 뒤 첫 쓰기 전에 글이 지워지면 CM001 이 아니라 404 P001 이고 그 답글의 행이 없다")
+		void 글_확인_뒤에_지워진_글에는_답글도_P001_이다() {
+			Post post = 게시글을_만든다(답글_글_창_대역);
+			Comment 부모 = 서비스로_작성한_댓글(post, "글과 함께 지워질 부모");
+			AtomicBoolean 끼운_삭제가_끝났다 = 작성의_첫_쓰기_직전에_끼운다(
+					() -> this.postService.delete(post.getId(), user(답글_글_창_대역)));
+
+			Throwable 거부 = catchThrowable(() -> this.commentService.create(post.getId(), 댓글_작성자,
+					new CommentCreateRequest("창 안의 답글", 부모.getId())));
+
+			assertThat(끼운_삭제가_끝났다)
+					.as("글 삭제가 답글의 확인 뒤, 첫 쓰기 전에 커밋돼야 이 측정이 창을 본다. 작성이 던진 것: %s", 거부)
+					.isTrue();
+			assertThat(글이_삭제됐다(post.getId())).as("끼운 삭제가 커밋됐다").isTrue();
+			assertThat(삭제됐다(부모.getId()))
+					.as("글 삭제의 연쇄가 부모도 지웠다 — 그래야 P001 과 CM001 의 순서를 가른다")
+					.isTrue();
+			assertThat(거부)
+					.as("글과 부모가 함께 지워지면 P001 이 먼저다 (sp-docs/requirements/board.md §12 의 판정 순서)")
+					.isInstanceOf(BusinessException.class)
+					.extracting(e -> ((BusinessException) e).getErrorCode())
+					.isEqualTo(ErrorCode.POST_NOT_FOUND);
+			assertThat(답글_행_수(부모.getId())).as("그 답글의 행이 없다").isZero();
+		}
+
+		// --- 창을 닫는 문장 ---
+
+		/**
+		 * B-36 검증표 <b>④「답글 작성이 낸 문장」 → {@code update post} → 부모의 잠금 읽기 →
+		 * {@code insert into comment} 의 차례다. 잠금 읽기는 {@code comment} 를 {@code id} 와 {@code deleted}
+		 * 조건으로 고르고 잠금 절(H2 에서는 {@code for update})을 단다. 쓰기 문장은 B-22 의 그 줄대로
+		 * 둘이다</b> (sp-docs/domain-model.md §6 의 작성 흐름).
+		 *
+		 * <p><b>이 테스트가 필요한 까닭</b> — H2(READ COMMITTED)에서는 잠그지 않는 재확인도 ① 을 지난다. 잠금
+		 * 읽기의 {@code @Lock} 만 뺀 변이에서 ①~③ 은 녹색이고 이 테스트만 빨갰다 (B-36 실측). MySQL 의 반복
+		 * 읽기에서는 그 재확인이 작성의 첫 읽기가 정한 스냅숏을 읽어 창이 열린다
+		 * (sp-docs/requirements/board.md §12 — 문서 근거이고 재지 않았다). 그래서 문장의 모양을 본다.
+		 * <ul>
+		 * <li>차례 — 잠금 읽기를 증가 앞에 두면 삭제들({@code post} 먼저, 다음 댓글 행)과 락 순서가 반대다
+		 * (sp-docs/domain-model.md §6)
+		 * <li>{@code where} 의 조건 — 이미 읽은 부모를 잠금 모드로 다시 찾고 엔티티의 {@code deleted} 로
+		 * 판정하면 잠그는 문장만 나가고 상태를 다시 읽지 않는다 ({@code D-48} 이 쟀다)
+		 * <li>잠금 절 — H2 의 Dialect 는 {@code PESSIMISTIC_READ} 를 {@code for update} 로 그린다
+		 * <li>조인이 없다 — 같은 글인지는 다시 보지 않는다
+		 * </ul>
+		 *
+		 * <p>쓰기와 잠금 읽기만 모아 통째로 대조하므로 다른 쓰기가 끼어도 빨개진다 — 쓰기가 둘인 것은
+		 * {@link #답글_작성은_post_UPDATE_가_먼저다()} 의 줄과 같다. 수집기가 꽂히지 않았으면 빈 목록에서
+		 * 빨개진다.
+		 */
+		@Test
+		@DisplayName("답글 작성은 update post 뒤·INSERT 앞에서 부모를 id 와 deleted 조건의 잠금 읽기로 다시 읽는다")
+		void 답글_작성은_증가_뒤에_부모를_잠금_읽기로_다시_본다() {
+			Post post = 게시글을_만든다(잠금_읽기_대역);
+			Comment 부모 = 서비스로_작성한_댓글(post, "잠금 읽기로 다시 볼 부모");
+			this.발행된_문장.비운다();
+
+			this.commentService.create(post.getId(), 댓글_작성자,
+					new CommentCreateRequest("문장을 볼 답글", 부모.getId()));
+
+			List<String> 쓰기와_잠금_읽기 = this.발행된_문장.발행된_쓰기와_잠금_읽기();
+			assertThat(쓰기와_잠금_읽기)
+					.as("증가 뒤·INSERT 앞에 부모의 잠금 읽기가 하나 있고 쓰기는 둘이다 "
+							+ "(sp-docs/domain-model.md §6 의 작성 흐름). 수집기가 꽂히지 않았으면 빈 목록이다")
+					.extracting(sql -> StatementRecorder.잠금_읽기다(sql)
+							? "잠금 읽기"
+							: StatementRecorder.쓰기의_머리(sql))
+					.containsExactly("update post", "잠금 읽기", "insert into comment");
+			assertThat(쓰기와_잠금_읽기.get(1))
+					.as("comment 한 표에서 고른다 — 조인을 싣지 않는다")
+					.containsPattern(" from comment( \\w+)? where ")
+					.as("id 와 deleted 가 where 의 조건이다 — 영속성 컨텍스트의 사본이 아니라 그 행을 다시 본다")
+					.containsPattern(" where .*\\bid ?= ?\\?")
+					.containsPattern(" where .*\\bdeleted\\b")
+					.as("잠금 절을 단다 — H2 의 Dialect 는 PESSIMISTIC_READ 를 for update 로 그린다")
+					.endsWith(" for update");
+		}
+
+		/**
+		 * B-36 검증표 <b>⑤「순차 거부 — 답글에 답글({@code CM003}), 없는 부모·다른 글의 댓글·다른 글의 답글·
+		 * 지운 부모({@code CM001}) — 가 낸 문장」 → {@code update post} 가 없다 — 거부는 첫 쓰기 전에 난다</b>
+		 * (B-22). 응답과 행·집계는 {@code CommentControllerTest} 의 B-22 중첩 클래스가 본다.
+		 *
+		 * <p><b>①~④ 가 가르지 못하는 모양을 가른다.</b> 사전 확인을 없애고 부모 판정을 증가 뒤의 잠금 읽기로
+		 * 옮기면 응답은 같지만 거부도 {@code update post} 를 냈다가 되돌린다 — {@code post} 행의 배타 락을
+		 * 잡았다 놓는다 ({@code D-48} 과 그 리뷰가 쟀다). 그 모양에서 ①~④ 는 녹색이고 다섯 거부가 모두 여기서
+		 * 빨갰다 (B-36 실측 — 글 확인은 남기고 부모의 사전 확인만 없앤 변이다).
+		 *
+		 * <p>쓰기가 하나도 없는지를 본다. 수집기가 꽂히지 않았으면 쓰기도 빈 목록이므로 먼저 문장이 모였는지
+		 * 본다 — 확인의 SELECT 가 있다.
+		 */
+		@ParameterizedTest(name = "{0}")
+		@ValueSource(strings = {"REPLY_OF_REPLY", "MISSING", "OTHER_POST_COMMENT", "OTHER_POST_REPLY",
+				"DELETED"})
+		@DisplayName("순차의 거부(CM003·CM001)는 쓰기 전에 나서 update post 를 내지 않는다")
+		void 순차의_거부는_쓰기를_내지_않는다(String 거부) {
+			Post post = 게시글을_만든다(순차_거부_대역);
+			Comment 최상위 = 서비스로_작성한_댓글(post, "같은 글의 최상위");
+			Post 다른_글 = 게시글을_만든다(순차_거부_다른_글_대역);
+			Comment 다른_글의_최상위 = 댓글을_둔다(다른_글, "다른 글의 최상위");
+			long 부모_id = switch (거부) {
+				case "REPLY_OF_REPLY" -> 답글을_둔다(post, 최상위, "같은 글의 답글").getId();
+				case "MISSING" -> 987_654_331L;
+				case "OTHER_POST_COMMENT" -> 다른_글의_최상위.getId();
+				case "OTHER_POST_REPLY" -> 답글을_둔다(다른_글, 다른_글의_최상위, "다른 글의 답글").getId();
+				case "DELETED" -> {
+					Comment 지운_부모 = 서비스로_작성한_댓글(post, "지운 최상위");
+					지운다(지운_부모);
+					yield 지운_부모.getId();
+				}
+				default -> throw new IllegalArgumentException(거부);
+			};
+			ErrorCode 기대 = "REPLY_OF_REPLY".equals(거부)
+					? ErrorCode.NESTED_REPLY_NOT_ALLOWED
+					: ErrorCode.COMMENT_NOT_FOUND;
+			this.발행된_문장.비운다();
+
+			assertThatThrownBy(() -> this.commentService.create(post.getId(), 댓글_작성자,
+					new CommentCreateRequest("달 수 없는 답글", 부모_id)))
+					.isInstanceOf(BusinessException.class)
+					.extracting(e -> ((BusinessException) e).getErrorCode())
+					.isEqualTo(기대);
+
+			assertThat(this.발행된_문장.발행된_문장_수())
+					.as("확인의 SELECT 가 모였다 — 수집기가 꽂히지 않았으면 0 이고 아래 단언은 아무것도 보지 못한다")
+					.isPositive();
+			assertThat(this.발행된_문장.발행된_쓰기())
+					.as("거부는 첫 쓰기 전에 난다 — update post 를 냈다가 되돌리지 않는다 "
+							+ "(sp-docs/plan/phase2-board.md B-22·B-36)")
+					.isEmpty();
 		}
 
 		/**
@@ -2053,19 +2251,36 @@ class CommentServiceTest {
 		}
 
 		/**
-		 * 다른 스레드에서 서비스의 삭제로 댓글을 지우고 커밋까지 기다린다. <b>다른 스레드여야 한다</b> —
-		 * 부르는 스레드에는 답글의 트랜잭션이 묶여 있어 같은 스레드의 호출은 그 트랜잭션에 참여한다.
-		 * 끝나지 않거나 실패하면 {@link IllegalStateException} 으로 터진다.
+		 * 이 스레드의 작성이 첫 쓰기({@code update post})를 내기 직전에 {@code 삭제} 를 다른 스레드에서 커밋까지
+		 * 돌린다 — 작성의 확인은 끝났고 아직 아무 쓰기도 없는 자리다. 끼운 삭제도 {@code update post} 를 내므로
+		 * 훅이 그 스레드에서도 불린다 — 작성하는 스레드에서만 끼운다. 돌려준 값은 끼운 삭제가 커밋까지
+		 * 끝났는지다. 끝나지 않거나 실패하면 훅이 {@link IllegalStateException} 을 던지고 작성이 그것으로 끝난다.
 		 */
-		private void 다른_스레드에서_지운다(Comment comment) {
+		private AtomicBoolean 작성의_첫_쓰기_직전에_끼운다(Runnable 삭제) {
+			Thread 작성_스레드 = Thread.currentThread();
+			AtomicBoolean 끝났다 = new AtomicBoolean();
+			this.발행된_문장.훅을_건다(sql -> sql.startsWith("update post"), () -> {
+				if (Thread.currentThread() == 작성_스레드) {
+					다른_스레드에서_커밋까지_돌린다(삭제);
+					끝났다.set(true);
+				}
+			});
+			return 끝났다;
+		}
+
+		/**
+		 * 서비스의 삭제를 다른 스레드에서 돌리고 커밋까지 기다린다. <b>다른 스레드여야 한다</b> — 부르는
+		 * 스레드에는 작성의 트랜잭션이 묶여 있어 같은 스레드의 호출은 그 트랜잭션에 참여한다. 끝나지 않거나
+		 * 실패하면 {@link IllegalStateException} 으로 터진다.
+		 */
+		private void 다른_스레드에서_커밋까지_돌린다(Runnable 삭제) {
 			ExecutorService 다른_스레드 = Executors.newSingleThreadExecutor();
 			try {
-				다른_스레드.submit(() -> this.commentService.delete(comment.getId(), user(댓글_작성자)))
-						.get(대기_한도_초, TimeUnit.SECONDS);
+				다른_스레드.submit(삭제).get(대기_한도_초, TimeUnit.SECONDS);
 			}
 			catch (InterruptedException | ExecutionException | TimeoutException ex) {
 				throw new IllegalStateException(
-						"끼운 부모 삭제가 커밋되지 않았다 — 이 측정은 창을 볼 수 없다", ex);
+						"끼운 삭제가 커밋되지 않았다 — 이 측정은 창을 볼 수 없다", ex);
 			}
 			finally {
 				다른_스레드.shutdownNow();
@@ -2220,6 +2435,19 @@ class CommentServiceTest {
 			return Boolean.TRUE.equals(deleted);
 		}
 
+		/** 그 부모를 가리키는 행의 수. 지운 답글도 센다 — 행이 생겼는지를 본다. */
+		private int 답글_행_수(Long parentId) {
+			Integer count = this.jdbcTemplate.queryForObject(
+					"SELECT COUNT(*) FROM comment WHERE parent_id = ?", Integer.class, parentId);
+			return count == null ? 0 : count;
+		}
+
+		private boolean 글이_삭제됐다(Long postId) {
+			Boolean deleted = this.jdbcTemplate.queryForObject(
+					"SELECT deleted FROM post WHERE id = ?", Boolean.class, postId);
+			return Boolean.TRUE.equals(deleted);
+		}
+
 	}
 
 	/** {@link 답글} 의 자리 픽스처. 둔 것은 {@code 자리_픽스처를_둔다} 의 주석에 있다. */
@@ -2316,9 +2544,26 @@ class CommentServiceTest {
 		List<String> 발행된_쓰기() {
 			return this.발행된_문장.stream()
 					.map(StatementRecorder::정규화)
-					.filter(sql -> sql.startsWith("update ") || sql.startsWith("insert ")
-							|| sql.startsWith("delete "))
+					.filter(StatementRecorder::쓰기다)
 					.toList();
+		}
+
+		/** 쓰기 문장과 잠금 읽기({@link #잠금_읽기다})만. 수집된 순서 그대로이고 정규화된 문장이다. */
+		List<String> 발행된_쓰기와_잠금_읽기() {
+			return this.발행된_문장.stream()
+					.map(StatementRecorder::정규화)
+					.filter(sql -> 쓰기다(sql) || 잠금_읽기다(sql))
+					.toList();
+		}
+
+		/** 정규화된 문장이 잠금 절({@code for update}·{@code for share})을 단 SELECT 인가. */
+		static boolean 잠금_읽기다(String 정규화된_문장) {
+			return 정규화된_문장.startsWith("select ") && 정규화된_문장.matches(".* for (update|share)\\b.*");
+		}
+
+		private static boolean 쓰기다(String 정규화된_문장) {
+			return 정규화된_문장.startsWith("update ") || 정규화된_문장.startsWith("insert ")
+					|| 정규화된_문장.startsWith("delete ");
 		}
 
 		/** 수집된 모든 문장의 수. */

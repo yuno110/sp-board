@@ -1,12 +1,14 @@
 package com.example.board.comment.repository;
 
 import com.example.board.comment.entity.Comment;
+import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -73,10 +75,36 @@ public interface CommentRepository extends JpaRepository<Comment, Long> {
 	 * 그래서 다른 글의 <b>답글</b>을 부모로 주면 {@code CM003} 이 아니라 {@code CM001} 이다 — §12 의
 	 * 판정 순서다.
 	 *
-	 * <p><b>잠그지 않는 읽기다.</b> 확인 뒤 커밋 전에 부모가 지워지면 삭제된 부모 아래에 답글이 생길
-	 * 수 있고, §12 가 그 창을 닫지 않기로 했다 ({@code CommentService.create}).
+	 * <p><b>사전 확인이다 — 잠그지 않는 읽기다.</b> 순차의 거부({@code CM001}·{@code CM003})는 이 확인에서
+	 * 첫 쓰기 전에 난다. 확인 뒤 커밋 전에 부모가 지워지는 경합은 {@code comment_count} 증가 뒤의 잠금
+	 * 읽기({@link #findActiveByIdForShare})가 다시 본다 (sp-docs/requirements/board.md §12,
+	 * sp-docs/domain-model.md §6 의 작성 흐름, {@code CommentService.create}).
 	 */
 	Optional<Comment> findByIdAndPostIdAndDeletedFalse(Long id, Long postId);
+
+	/**
+	 * 활성 댓글 한 건을 <b>잠금 읽기</b>로 읽는다. 답글 작성이 {@code comment_count} 증가 뒤·INSERT 앞에서
+	 * 부모를 다시 보는 문장이다 (sp-docs/domain-model.md §6 의 작성 흐름 2), sp-docs/requirements/board.md
+	 * §12). 비어 있으면 사전 확인({@link #findByIdAndPostIdAndDeletedFalse}) 뒤에 그 부모가 지워진 것이고,
+	 * 부르는 쪽이 404 {@code CM001} 을 던져 증가까지 되돌린다.
+	 *
+	 * <p><b>잠금 읽기여야 한다.</b> MySQL 의 반복 읽기에서 일반 SELECT 는 그 트랜잭션의 첫 일관된 읽기가 정한
+	 * 스냅숏을 읽어 사전 확인 뒤에 커밋된 삭제를 보지 못한다. 잠금 읽기는 최신 값을 읽고, 커밋되지 않은
+	 * 삭제는 끝날 때까지 기다린다 — 근거는 §12 가 인용한 MySQL 8.0 Reference Manual 17.7.2.3·17.7.2.4 이고
+	 * 실 MySQL 에서 재지 않았다. {@code PESSIMISTIC_READ} 는 공유 락이다 — Hibernate 6.6.53 의 Dialect 가
+	 * MySQL 8.0 에 {@code for share}, H2 에 {@code for update} 를 그린다 (2026-12-08 {@code D-48} 이 쟀다).
+	 *
+	 * <p><b>조건을 {@code where} 에 둔다.</b> 사전 확인이 읽은 부모는 영속성 컨텍스트에 있다. 그것을 잠금
+	 * 모드로 다시 찾고 엔티티의 {@code deleted} 로 판정하면 잠그는 문장만 나가고 상태를 다시 읽지 않아 창이
+	 * 그대로 열린다 ({@code D-48} 이 사본의 H2 에서 쟀다). 조건이 문장에 있으면 지워진 행은 결과에서 빠진다.
+	 *
+	 * <p><b>조인을 싣지 않는다.</b> 같은 글인지는 다시 보지 않는다 — 사전 확인이 봤고 댓글의 글은 바뀌지
+	 * 않는다 (sp-docs/domain-model.md §6). 같은 글까지 거는 파생 쿼리({@code findByIdAndPostIdAndDeletedFalse}
+	 * 꼴)로 고르면 {@code left join post} 가 붙는다 ({@code D-48} 이 쟀다).
+	 */
+	@Lock(LockModeType.PESSIMISTIC_READ)
+	@Query("select c from Comment c where c.id = :id and c.deleted = false")
+	Optional<Comment> findActiveByIdForShare(@Param("id") Long id);
 
 	/**
 	 * 활성 댓글 한 건. 없으면 404 {@code CM001} 이다 (sp-docs/api-contract.md §8.3).

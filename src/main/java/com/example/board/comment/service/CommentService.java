@@ -148,31 +148,37 @@ public class CommentService {
 	 * <p><b>판정 순서는 sp-docs/requirements/board.md §12 다</b> — 프로필({@code S001}·{@code S002},
 	 * 트랜잭션 밖) → 없는·삭제된 글 404 {@code P001} → 부모의 존재·같은 글·활성 404 {@code CM001}
 	 * → 부모가 최상위인가 400 {@code CM003}. 다른 글의 답글을 부모로 주면 {@code CM001} 이다 — 같은
-	 * 글인지를 최상위인지보다 먼저 본다 ({@link #getReplyableParent}). 판정이 모두 첫 쓰기보다
-	 * 앞이므로 실패하면 쓴 것이 없다.
+	 * 글인지를 최상위인지보다 먼저 본다 ({@link #getReplyableParent}). <b>순차의 거부는 그대로 첫 쓰기보다
+	 * 앞이다</b> — 아래 0) 의 판정이라 실패하면 쓴 것이 없다. <b>경합의 두 판정은 첫 쓰기 뒤다</b> — 0) 뒤에
+	 * 글이 지워졌으면 1) 의 증가가 0 행이라 404 {@code P001} 이고 쓴 것이 없다. 0) 뒤에 부모가 지워졌으면 2)
+	 * 가 404 {@code CM001} 을 던져 1) 의 증가를 되돌린다.
 	 *
 	 * <p><b>게시글 조회는 트랜잭션 안이다.</b> 조회는 "없거나 삭제된 게시글은 404 {@code P001}"
 	 * 판정을 받는 자리이고 (sp-docs/requirements/board.md §5 규칙 1), 규칙 8이 밖으로 내보내라고
-	 * 한 것은 <b>원격 호출</b>이다. <b>그 조회와 부모 확인은 잠그지 않는 읽기다</b> — 같은 트랜잭션에
-	 * 있어도 확인 뒤 첫 쓰기 전에 커밋된 삭제를 막지 않는다. 글 삭제도 그렇다: 증가 문장의
-	 * {@code where} 에 {@code deleted} 조건이 없어 그 삭제를 알아채는 자리가 없고, 삭제된 글 아래에
-	 * 활성 댓글이 남는다 (2026-11-17 B-22 실측 — 사본에서 최상위 댓글 작성의 {@code update post}
-	 * 직전에 {@code PostService.delete} 를 다른 스레드로 커밋시킨 프로브, H2).
+	 * 한 것은 <b>원격 호출</b>이다. 트랜잭션 안의 흐름은 sp-docs/domain-model.md §6 의 작성 흐름이다 —
+	 * 0) 글 확인 → (답글이면) 부모 확인, 1) {@code comment_count} 증가, 2) (답글이면) 부모의 잠금 읽기,
+	 * 3) INSERT. <b>0) 은 잠그지 않는 읽기다</b> — 같은 트랜잭션에 있어도 확인 뒤 첫 쓰기 전에 커밋된 삭제를
+	 * 막지 않는다. <b>글 삭제는 1) 의 조건이 알아챈다</b> — 증가 문장이 글의 {@code deleted = false} 를
+	 * 조건으로 가져 그 사이에 지워진 글에서는 0 행이다 ({@link PostRepository#increaseCommentCount}). 그 조건이
+	 * 없던 코드에서는 지워진 글 아래에 활성 댓글이 남았다 (2026-11-17 B-22 실측 — 사본에서 최상위 댓글
+	 * 작성의 {@code update post} 직전에 {@code PostService.delete} 를 다른 스레드로 커밋시킨 프로브, H2.
+	 * 2026-12-08 {@code D-48} 이 답글로도 쟀다).
 	 *
-	 * <p><b>부모 확인과 커밋 사이의 창을 닫지 않는다</b> (sp-docs/requirements/board.md §12,
-	 * sp-docs/plan/phase2-board.md B-22). 확인 뒤 커밋 전에 부모가 지워지면 삭제된 부모 아래에
-	 * 답글이 생기고, 그 답글이 활성이므로 부모가 목록에 자리로 남는다 — §12 가 「삭제된 댓글에 답글
-	 * 불가」 를 보장이 아니라 통상 동작으로 두었다. 닫으려면 정본 개정이 먼저다. H2 에서 이 창에 부모
-	 * 삭제를 끼워 넣은 결과는 {@code CommentServiceTest} 의 B-22 중첩 클래스가 잰다.
+	 * <p><b>부모 확인과 커밋 사이의 창은 2) 가 닫는다</b> (sp-docs/requirements/board.md §12 — 「삭제된 댓글에는
+	 * 새 답글을 달 수 없다」 는 보장이다). 0) 뒤 커밋 전에 부모가 지워지면 2) 의 잠금 읽기
+	 * ({@link CommentRepository#findActiveByIdForShare})가 빈 결과를 보고 404 {@code CM001} 이다. <b>잠금
+	 * 읽기여야 하는 까닭은 §12 에 있다</b> — MySQL 의 반복 읽기에서 일반 SELECT 는 0) 의 첫 읽기가 정한
+	 * 스냅숏을 읽어 그 삭제를 보지 못한다(문서 근거 — 실 MySQL 에서 재지 않았다). H2 에서 이 창에 부모 삭제와
+	 * 글 삭제를 끼워 넣은 결과는 {@code CommentServiceTest} 의 B-22 중첩 클래스가 잰다.
 	 *
-	 * <p><b>부모 확인이 집계 증가보다 앞인 것도 그래서다</b> — 잠그지 않는 읽기 그대로 증가 뒤로
-	 * 옮기면 H2 의 테스트가 운영과 다른 동작을 재게 될 것으로 본다. 사본에서 그렇게 옮기자
-	 * {@code CommentServiceTest} 의 {@code 부모_확인_뒤에_지워진_부모_아래에_답글이_생긴다} 에서
-	 * 답글이 404 {@code CM001} 로 끝났다 — 커밋된 읽기를 보는 H2 에서는 옮긴 읽기가 증가 전에 커밋된
-	 * 삭제를 본다 (2026-11-17 B-22 실측). 첫 읽기의 스냅숏을 보는 MySQL 의 반복 읽기에서는 같은
-	 * 읽기가 그 삭제를 보지 못해 창이 열린 채로 남을 것으로 본다(추정 — 실 MySQL 에서 재지 않았다).
-	 * 닫는 모양은 §12 가 적었다 — 「부모 확인을 그 락 뒤의 잠금 읽기로 옮기는 것만으로 닫힌다」. 그
-	 * 모양이 기대는 줄 세우기가 H2 에서 성립하지 않은 경우는 {@link #delete} 가 적는다.
+	 * <p><b>0) 이 1) 보다 앞인 것은 거부가 쓰기를 남기지 않게 하려는 것이다</b>
+	 * (sp-docs/plan/phase2-board.md B-22·B-36). 0) 을 없애고 부모 판정을 1) 뒤의 잠금 읽기로 옮기면 문장이
+	 * 하나 줄지만, 순차의 거부도 {@code update post} 를 냈다가 되돌린다 — {@code post} 행의 배타 락을
+	 * 잡았다 놓는다 (2026-12-08 {@code D-48} 이 사본에서 쟀다). 그래서 0) 이 거부를 내고 2) 는 경합만 다시
+	 * 본다. <b>2) 가 1) 보다 뒤인 것은 락 순서다</b> — 댓글 삭제와 글 삭제도 {@code post} 를 먼저 쓰고 댓글
+	 * 행을 쓴다 (sp-docs/domain-model.md §6). <b>H2 의 READ COMMITTED 에서는 잠그지 않는 재확인도 그 경합을
+	 * 거른다</b> — 매 문장이 커밋된 값을 읽는다 ({@code D-48} 이 사본에서 쟀다). 그래서 테스트는 행위에 더해
+	 * 2) 의 문장 — 차례, {@code where} 의 조건, 잠금 절 — 을 본다 ({@code CommentServiceTest}).
 	 *
 	 * @param accountId 검증된 JWT 의 {@code sub}
 	 */
@@ -181,13 +187,23 @@ public class CommentService {
 		String writerNickname = this.memberClient.findActiveNickname(accountId);
 
 		// 2) BEGIN -> SELECT post -> (답글이면) SELECT parent -> UPDATE comment_count
-		//    -> INSERT comment -> COMMIT
+		//    -> (답글이면) SELECT parent 잠금 읽기 -> INSERT comment -> COMMIT.
+		//    안의 0)~3) 은 sp-docs/domain-model.md §6 의 작성 흐름의 번호다
 		Comment saved = this.insertTransaction.execute(status -> {
+			// 0) 잠그지 않는 확인. 순차의 거부는 모두 여기서 난다 — 첫 쓰기 전이다
 			Post post = this.postReader.getActiveById(postId);
 			Comment parent = request.parentId() == null
 					? null
 					: getReplyableParent(request.parentId(), post.getId());
-			this.postRepository.increaseCommentCount(post.getId());
+			// 1) 0행이면 0) 뒤에 글이 지워졌다. 쓴 것이 없다
+			if (this.postRepository.increaseCommentCount(post.getId()) == 0) {
+				throw new BusinessException(ErrorCode.POST_NOT_FOUND);
+			}
+			// 2) 비어 있으면 0) 뒤에 부모가 지워졌다. 던져서 1) 의 증가까지 되돌린다
+			if (parent != null && this.commentRepository.findActiveByIdForShare(parent.getId()).isEmpty()) {
+				throw new BusinessException(ErrorCode.COMMENT_NOT_FOUND);
+			}
+			// 3) 확인을 모두 지난 뒤의 INSERT
 			return this.commentRepository.saveAndFlush(Comment.builder()
 					.post(post)
 					.parent(parent)
@@ -334,12 +350,14 @@ public class CommentService {
 	 *
 	 * <p><b>1) 이 0 행일 때 {@code post} 행의 락은 DB 에 달렸다.</b> H2 는 쥐지 않는다: 집계를 0
 	 * 으로 어긋나게 둔 글에서, 답글이 {@code post} 를 갱신하고 INSERT 를 내기 직전에 그 부모를 이
-	 * 메서드로 지우자 감소가 답글의 커밋을 기다리지 않았고, 삭제가 먼저 커밋돼 답글이 지워진 부모
-	 * 아래에 생겼다 (2026-11-17 B-22 실측 — 사본 프로브). MySQL 의 반복 읽기는 쥘 것으로 본다(추정
-	 * — 댓글의 0 행 감소는 실 MySQL 에서 재지 않았다. 같은 꼴인 좋아요의 0 행 감소는 2026-11-19 I-07 의
-	 * 두 연결 프로브에서 쥐었다). H2 의 그 결과는 sp-docs/requirements/board.md §12 가 열어 둔 창 안에
-	 * 있다. 다만 §12 가 그 창을 닫을 근거로 적은 「두 경로가 {@code post} 의 배타 락에서 한 줄로
-	 * 서므로」 는 H2 에서 이 감소가 0 행이면 성립하지 않았다.
+	 * 메서드로 지우자 감소가 답글의 커밋을 기다리지 않았고, 작성이 부모를 다시 보지 않던 그때는 삭제가 먼저
+	 * 커밋돼 답글이 지워진 부모 아래에 생겼다 (2026-11-17 B-22 실측 — 사본 프로브). MySQL 의 반복 읽기는 쥘
+	 * 것으로 본다(추정 — 댓글의 0 행 감소는 실 MySQL 에서 재지 않았다. 같은 꼴인 좋아요의 0 행 감소는
+	 * 2026-11-19 I-07 의 두 연결 프로브에서 쥐었다). <b>그 창은 작성의 2) 가 닫는다</b> — 부모 행의 잠금
+	 * 읽기다 ({@link #create}, sp-docs/requirements/board.md §12). 이 감소가 0 행인 H2 에서도 그 잠금이 이
+	 * 삭제를 답글의 커밋 뒤로 미뤘다 (2026-12-08 {@code D-48} 이 사본에서 쟀다). §12 의 앞 판이 닫는 근거로
+	 * 적은 「두 경로가 {@code post} 의 배타 락에서 한 줄로 서므로」 는 H2 에서 이 감소가 0 행이면 성립하지
+	 * 않았다.
 	 *
 	 * <p><b>전환의 영향 행 수가 최종 판정이다.</b> 아래 404·403 판정은 락 전의 읽기라 같은 댓글의
 	 * 동시 삭제를 거르지 못한다 — 모두 활성으로 읽고 쓰기에 닿을 수 있다. 그 요청들 가운데 전환이

@@ -1837,8 +1837,8 @@ class PostServiceTest {
 		 * 넷 모두 본다.
 		 *
 		 * <p>삭제는 {@code comment_count} 를 그대로 둔다 (sp-docs/domain-model.md §5 의 표) — 그래서
-		 * 끼운 증가가 그대로 남는 것이 기대값이다. {@code like_count}·{@code attachment_count} 의
-		 * 좁은 UPDATE 는 {@code deleted = false} 를 조건으로 갖지만, 끼우는 시점에 삭제는 아직 쓰지
+		 * 끼운 증가가 그대로 남는 것이 기대값이다. 증가의 좁은 UPDATE 는 {@code view_count} 말고
+		 * 모두 {@code deleted = false} 를 조건으로 갖지만(2026-12-08 B-36 부터 {@code comment_count} 도), 끼우는 시점에 삭제는 아직 쓰지
 		 * 않았으므로 1 행이다 — {@link 끼워넣기#확인한다} 가 그것을 본다.
 		 */
 		@ParameterizedTest(name = "{0}")

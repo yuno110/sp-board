@@ -47,7 +47,15 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	boolean existsByIdAndDeletedFalse(Long id);
 
 	/**
-	 * {@code comment_count} 를 1 올린다. 영향받은 행 수를 돌려준다.
+	 * {@code comment_count} 를 1 올린다. 영향받은 행 수를 돌려준다 — 글이 없거나 지워졌으면 0 행이다.
+	 *
+	 * <p><b>글의 {@code deleted = false} 가 조건이다</b> — sp-docs/domain-model.md §6 의 작성 흐름 1) 이고,
+	 * §6.1·§6.2 의 증가 문장({@link #increaseLikeCount}·{@link #increaseAttachmentCount})과 같은 모양이다.
+	 * 부르는 쪽(댓글·답글 작성)은 이 문장 앞에서 글을 잠그지 않고 확인하므로 그 확인 뒤 커밋 전에 글이
+	 * 지워질 수 있다. <b>0 행이면 그 경우이고 부르는 쪽이 404 {@code P001} 을 던진다</b> — 쓴 것이 없다
+	 * (sp-docs/requirements/board.md §12). 이 조건이 없던 문장은 그 삭제를 알아챌 자리가 없어 지워진 글
+	 * 아래에 활성 댓글이 생겼다 (2026-11-17 B-22 와 2026-12-08 {@code D-48} 이 사본의 H2 에서 쟀다). 1 행이면
+	 * {@code post} 행의 배타 락을 쥔다 (sp-docs/domain-model.md §6).
 	 *
 	 * <p><b>좁은 UPDATE 다 — {@code comment_count} 한 컬럼만 싣는다</b>
 	 * (sp-docs/plan/phase1.md §6 B-10). 엔티티를 읽어 메모리에서 올리면 그 트랜잭션이 읽은 값에
@@ -81,7 +89,7 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	 * 어긋나지 않게 하려는 것이다.
 	 */
 	@Modifying(flushAutomatically = true)
-	@Query("update Post p set p.commentCount = p.commentCount + 1 where p.id = :id")
+	@Query("update Post p set p.commentCount = p.commentCount + 1 where p.id = :id and p.deleted = false")
 	int increaseCommentCount(@Param("id") Long id);
 
 	/**
@@ -92,7 +100,9 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	 * 엔티티를 지나지 않으므로 가드를 엔티티 메서드에 두면 지나가지 않는다. 조건을 문장에 두면
 	 * <b>판정과 차감이 한 문장이어서</b> 그 사이에 다른 트랜잭션이 끼어들 자리도 없다.
 	 *
-	 * <p>나머지는 {@link #increaseCommentCount} 와 같다.
+	 * <p>글의 {@code deleted} 조건은 두지 않는다 — sp-docs/plan/phase2-board.md B-17 의 1) 이 1차 문장
+	 * 그대로다. 나머지 — 좁은 UPDATE 인 까닭과 {@code @Modifying} 의 설정 — 는 {@link #increaseCommentCount}
+	 * 와 같다.
 	 */
 	@Modifying(flushAutomatically = true)
 	@Query("update Post p set p.commentCount = p.commentCount - 1 "
