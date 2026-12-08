@@ -73,9 +73,9 @@ import org.springframework.web.context.request.async.AsyncRequestNotUsableExcept
 
 /**
  * sp-docs/plan/phase2-board.md B-23 검증 표 중 HTTP 쪽이다 — 판정 순서·상태 코드·응답 본문·저장된
- * 행과 파일·인증·member 호출 0회. B-24 검증 표의 내려받기·지우기 줄도 여기다(같은 첨부의 동시 지우기는
- * 서비스 테스트). 동시 올리기·INSERT 실패·판정과 UPDATE 사이에 지워진 글은
- * {@link com.example.board.attachment.service.AttachmentServiceTest} 가 본다.
+ * 행과 파일·인증·member 호출 0회. B-24 검증 표의 내려받기·지우기 줄과 B-38 검증표의 ①(지워진 글의 활성 첨부
+ * 지우기)도 여기다(같은 첨부의 동시 지우기와 B-38 의 ②~⑥ 은 서비스 테스트). 동시 올리기·INSERT 실패·판정과
+ * UPDATE 사이에 지워진 글은 {@link com.example.board.attachment.service.AttachmentServiceTest} 가 본다.
  *
  * <p>정본은 sp-docs/requirements/board.md §11 (판정 순서·형식·파일명·개수),
  * sp-docs/api-contract.md §4.7 §9.9 (경로·응답·실패), §4.3 (쓰기 응답의 {@code createdAt}),
@@ -914,29 +914,50 @@ class AttachmentControllerTest {
 	}
 
 	/**
-	 * <b>지워진 글의 활성 첨부를 작성자가 지우면 204 이고 집계가 준다.</b> 지우기의 판정은 없는 첨부(404
-	 * {@code AT001}) → 작성자인가(403 {@code P002}) 뿐이고 글의 삭제 여부를 보지 않는다
-	 * (sp-docs/requirements/board.md §11 의 판정 순서). 글이 지워졌다고 {@code AT001} 로 막는 변이를 고정한다.
+	 * sp-docs/plan/phase2-board.md B-38 검증표 <b>①「실제 경로로 지운 글의 활성 첨부를 작성자(USER·ADMIN 역할)·남
+	 * USER·남 ADMIN 이 지운다」 → 모두 404 {@code AT001}. 그 첨부는 활성이고 {@code attachment_count}·저장된 파일이
+	 * 그대로다</b> — 지워진 글의 첨부는 없는 첨부다 (sp-docs/requirements/board.md §11, 2026-12-08 {@code D-50}).
+	 * 내려받기와 같은 거름이고 판정 순서에 단계가 늘지 않는다 — 남에게도 403 {@code P002} 앞의 {@code AT001} 이다
+	 * (sp-docs/api-contract.md §4.7).
 	 *
-	 * <p><b>정본이 정하지 않은 경우를 지금 정본대로 고정한 것이다 — 정본이 정해지면 다시 볼 자리다.</b>
-	 * sp-docs/plan/phase2-board.md §4.3 「정본 개정으로 넘기는 것」 이 이 질문을 열어 두었다: 「지워진 글의
-	 * 활성 첨부를 지울 때의 결과. 404 {@code AT001} 로 정한 것은 없는·이미 지운 첨부뿐이고 (…)
-	 * sp-docs/domain-model.md §6.2 의 삭제 흐름은 글이 지워졌는지 보지 않는다. B-24 의 검증표는 이 경우를
-	 * 단언하지 않는다」. 지금의 §6.2·§11 판정 순서를 따르면 204 이다.
+	 * <p><b>B-24 의 고정 테스트를 뒤집은 것이다.</b> 그 테스트는 그날의 판정 순서(없는·이미 지운 첨부 → 작성자인가)대로
+	 * 작성자의 지우기를 204·집계 −1 로 고정했다 — 그날의 정본이 그 경우를 정하지 않았다 (sp-docs/plan/phase2-board.md
+	 * B-24 의 블록인용). {@code D-50} 이 404 {@code AT001} 로 정했다. 고치기 전 코드에서 여기의 작성자는 USER·ADMIN 모두
+	 * 204, 남은 USER·ADMIN 모두 403 {@code P002} 로 빨갰다 (B-38 실측).
+	 *
+	 * <p>글은 실제 삭제 경로({@code DELETE /api/v1/posts/{id}})로 지우고 첨부도 이 API 로 올린다 — 그 고정 테스트는 글을
+	 * SQL 로 지웠다. 글 삭제는 첨부 행·집계·파일을 건드리지 않으므로 「지워진 글 + 활성 첨부」 는 정상 경로로 생긴다
+	 * (sp-docs/domain-model.md §4.6). 거부가 쓰기를 내지 않는다는 것은 {@code AttachmentServiceTest} 가 문장으로 본다
+	 * (B-38 의 ⑤).
 	 */
-	@Test
-	@DisplayName("지워진 글의 활성 첨부를 작성자가 지우면 204 이고 집계가 1 준다")
-	void 지워진_글의_활성_첨부도_지운다() throws Exception {
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("지워진_글의_첨부를_지우는_요청자")
+	@DisplayName("실제 경로로 지운 글의 활성 첨부는 작성자도 남도, USER 도 ADMIN 도 지우지 못한다 — 404 AT001 이고 첨부·집계·파일이 그대로다")
+	void 지워진_글의_활성_첨부는_지우지_못한다(String 요청자, long accountId, String role) throws Exception {
 		Post post = 게시글을_만든다(1489L);
-		long id = 첨부_행을_둔다(post, "a.png", false, true);
-		집계를_맞춘다(post, 1);
-		지운다(post);
+		long id = idOf(올린다(post.getId(), 1489L, USER, 파일("a.png", "image/png", PNG))
+				.andExpect(status().isCreated()).andReturn());
+		올린다(post.getId(), 1489L, USER, 파일("b.png", "image/png", PNG)).andExpect(status().isCreated());
+		실제_경로로_글을_지운다(post, 1489L);
 
-		지운다(id, 1489L, USER).andExpect(status().isNoContent());
+		지운다(id, accountId, role)
+				.andExpect(status().isNotFound())
+				.andExpect(jsonPath("$.success").value(false))
+				.andExpect(jsonPath("$.error.code").value("AT001"));
 
-		assertThat(커밋된_집계(post)).isZero();
-		assertThat(활성_첨부_수(post)).isZero();
-		assertThat(저장된_파일()).as("파일은 지우지 않는다").hasSize(1);
+		assertThat(첨부가_지워졌다(id)).as("그 첨부는 활성이다").isFalse();
+		assertThat(커밋된_집계(post)).as("attachment_count 가 그대로다").isEqualTo(2);
+		assertThat(활성_첨부_수(post)).isEqualTo(2);
+		assertThat(저장된_파일()).as("저장된 파일이 그대로다").hasSize(2);
+	}
+
+	/** ① 의 요청자 — 글의 작성자(1489)와 남(1490), 토큰의 {@code role} 이 USER·ADMIN 이다 (sp-docs/api-contract.md §6). */
+	static Stream<Arguments> 지워진_글의_첨부를_지우는_요청자() {
+		return Stream.of(
+				Arguments.of("작성자 USER", 1489L, USER),
+				Arguments.of("작성자 ADMIN", 1489L, ADMIN),
+				Arguments.of("남 USER", 1490L, USER),
+				Arguments.of("남 ADMIN", 1490L, ADMIN));
 	}
 
 	/** B-24 검증 표 <b>「상한이던 글에서 하나를 지운 뒤 올리기 → 201」</b> — 지우기가 집계를 줄였다. */
@@ -1143,6 +1164,18 @@ class AttachmentControllerTest {
 		if (updated != 1) {
 			throw new IllegalStateException("글 삭제 픽스처가 1 행이 아니다: " + updated);
 		}
+	}
+
+	/** 글을 실제 삭제 경로({@code DELETE /api/v1/posts/{id}}, sp-docs/api-contract.md §4)로 지운다 — 204 여야 한다. */
+	private void 실제_경로로_글을_지운다(Post post, long accountId) throws Exception {
+		this.mockMvc.perform(delete("/api/v1/posts/{id}", post.getId())
+						.header(HttpHeaders.AUTHORIZATION, bearer(accountId, USER)))
+				.andExpect(status().isNoContent());
+	}
+
+	private boolean 첨부가_지워졌다(long attachmentId) {
+		return Boolean.TRUE.equals(this.jdbcTemplate.queryForObject(
+				"SELECT deleted FROM attachment WHERE id = ?", Boolean.class, attachmentId));
 	}
 
 	/**

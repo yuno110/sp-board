@@ -143,7 +143,9 @@ public class AttachmentService {
 	 * 올리지 않는다. 스트림을 닫는 것은 부르는 쪽이다.
 	 *
 	 * <p><b>첨부와 글이 둘 다 활성일 때만 준다</b> (sp-docs/domain-model.md §4.6). 없는 첨부, 지운 첨부,
-	 * 지워진 글의 첨부는 모두 404 {@code AT001} 이다 (sp-docs/api-contract.md §4.7).
+	 * 지워진 글의 첨부는 모두 404 {@code AT001} 이다 (sp-docs/api-contract.md §4.7). 그 거름은 판정 조회
+	 * ({@link AttachmentRepository#findActiveWithActivePost}) 하나다 — 지우기({@link #delete})가 같은 조회를
+	 * 쓴다 (2026-12-08 {@code D-50}).
 	 *
 	 * <p><b>행은 있는데 저장소에 파일이 없으면 404 {@code AT001} 이고 WARN 을 남긴다</b> (§4.7) — 화면에서
 	 * 「없는 첨부」 와 구별할 쓸모가 없고, 운영이 알아야 할 일이다. 그 밖의 읽기 실패는 감추지 않는다
@@ -157,8 +159,7 @@ public class AttachmentService {
 	 */
 	@Transactional(readOnly = true)
 	public AttachmentContent open(Long id) {
-		Attachment attachment = this.attachmentRepository.findByIdAndDeletedFalse(id)
-				.filter(found -> !found.getPost().isDeleted())
+		Attachment attachment = this.attachmentRepository.findActiveWithActivePost(id)
 				.orElseThrow(() -> new BusinessException(ErrorCode.ATTACHMENT_NOT_FOUND));
 		InputStream content;
 		try {
@@ -180,18 +181,23 @@ public class AttachmentService {
 	 * 첨부 지우기 (P-10). 행을 논리 삭제하고 그 글의 {@code attachment_count} 를 줄인다. <b>파일은
 	 * 지우지 않는다</b> (sp-docs/requirements/board.md §11 의 「삭제」 줄).
 	 *
-	 * <p><b>판정 순서</b>는 없는·이미 지운 첨부 404 {@code AT001} → 작성자인가 403 {@code P002} 다
-	 * (§11, sp-docs/api-contract.md §4.4). 그 글이 지워졌어도 지운 첨부는 {@code AT001} 이다 — 글의
-	 * 404 {@code P001} 판정이 없다. ADMIN 도 남의 글의 첨부는 403 {@code P002} 다 (§11 의 「누가」 줄)
-	 * — {@code role} 을 보지 않는다.
+	 * <p><b>판정 순서</b>는 없는·이미 지운 첨부와 지워진 글의 첨부 404 {@code AT001} → 작성자인가 403
+	 * {@code P002} 다 (§11, sp-docs/api-contract.md §4.7·§4.4). <b>지워진 글의 첨부는 작성자에게도
+	 * {@code AT001} 이다</b> — 내려받기({@link #open})와 같은 판정 조회로 거른다. 글의 404 {@code P001} 판정이
+	 * 없다 — 같은 첨부의 내려받기가 이미 {@code AT001} 이고 한 첨부에 두 답을 하지 않는다 (§11 의
+	 * 「{@code P001} 이 아닌 까닭」, 2026-12-08 {@code D-50}). ADMIN 도 남의 글의 첨부는 403 {@code P002} 다
+	 * (§11 의 「누가」 줄) — {@code role} 을 보지 않는다.
 	 *
 	 * <p><b>흐름은 sp-docs/domain-model.md §6.2 의 첨부 삭제다</b> — 한 트랜잭션에서
 	 * <ol>
+	 * <li>0) 첨부와 그 글의 확인 ({@link AttachmentRepository#findActiveWithActivePost}) → 작성자인가. 잠그지 않는
+	 * 읽기다. <b>거부는 여기서 난다</b> — 쓰기 전이다
 	 * <li>1) {@code attachment_count} 감소가 먼저다 ({@link PostRepository#decreaseAttachmentCount}).
 	 * 0 행이면 집계가 이미 0 이고, 2) 를 그대로 하며 집계는 0 에 둔다(음수로 내리지 않는다). <b>1) 의 0 행만으로는
 	 * 어긋난 상태가 아니다</b> — 같은 첨부의 동시 삭제에서 진 요청도 1) 이 0 행일 수 있다(아래 WARN 문단)
-	 * <li>2) 첨부의 조건부 전환 ({@link AttachmentRepository#softDeleteIfActive}). <b>최종 판정이다</b> —
-	 * 0 행이면 그 사이에 다른 요청이 지운 것이므로 던져서 1) 의 감소까지 되돌린다 (404 {@code AT001})
+	 * <li>2) 첨부의 조건부 전환 ({@link AttachmentRepository#softDeleteIfActive}) — 첨부와 그 글의
+	 * {@code deleted = false} 가 조건이다. <b>최종 판정이다</b> — 0 행이면 0) 뒤에 다른 요청이 그 첨부를 지웠거나 그
+	 * 글이 지워진 것이므로 던져서 1) 의 감소까지 되돌린다 (404 {@code AT001})
 	 * </ol>
 	 *
 	 * <p><b>위 404·403 판정은 락 전의 읽기라 같은 첨부의 동시 삭제를 거르지 못한다</b> (§6.2) — 모두
@@ -199,19 +205,29 @@ public class AttachmentService {
 	 * 지우면 둘 다 성공해 집계가 두 번 줄고, 활성 첨부보다 작아진 집계 때문에 올리기의 상한 판정을 지나
 	 * 상한을 넘는 첨부가 들어간다 (§6.2).
 	 *
+	 * <p><b>판정 뒤 쓰기 전에 그 글이 지워져도 404 {@code AT001} 이다 — 2) 의 글 조건이 본다</b> (§6.2,
+	 * {@code D-50}). 두 원인(첨부가 지워짐·글이 지워짐)이 같은 코드라 2) 의 0 행 하나로 끝나고 다시 읽지 않는다 —
+	 * 문장은 0) 의 조회 하나와 쓰기 둘이다. <b>글 조건을 1) 에 두지 않는다</b> — 1) 의 0 행이 「집계가 이미 0」 과
+	 * 「글이 지워졌다」 를 함께 뜻하게 되어 다시 읽어야 가르고, 0) 이 앞에 있어 반복 읽기에서는 잠그지 않는 재읽기가
+	 * 0) 의 스냅숏을 본다. 그 0 행을 가르지 않고 {@code AT001} 로 던지면 집계가 0 인 글의 활성 첨부 지우기가
+	 * 204·WARN 이 아니라 {@code AT001} 이 된다. 이 모양은 {@code AttachmentServiceTest} 가 끼워넣기와 발행된
+	 * 문장으로 고정한다 (sp-docs/plan/phase2-board.md B-38).
+	 *
 	 * <p><b>어긋난 상태의 WARN 은 「1) 이 0 행이고 2) 가 1 행」 일 때만 남긴다</b> — §6.2 의 조건 그대로다
 	 * (2026-11-19 {@code D-23} 개정). 1) 이 0 행인 것은 동시 삭제에서 먼저 커밋한 요청이 집계를 0 으로 내린
 	 * 경우에도 나는데, 그 요청은 2) 에서 0 행을 보고 되돌아가므로 어긋난 상태가 아니다 — 1) 의 0 행에
-	 * WARN 을 붙이면 지는 요청마다 거짓 경보가 난다. 그래서 로그는 2) 뒤에 둔다. 문장의 순서는 §6.2
-	 * 그대로다. 이 조건은 {@code AttachmentServiceTest} 가 고정한다 — 집계 0 의 동시 지우기에서 WARN 정확히
-	 * 1 회, 집계가 1 에서 0 으로 가는 일관된 지우기에서 WARN 없음. 어긋난 지우기의 WARN 하나는
-	 * {@code AttachmentControllerTest} 가 본다.
+	 * WARN 을 붙이면 지는 요청마다 거짓 경보가 난다. 그래서 로그는 2) 뒤에 둔다. 0) 뒤에 그 글이 지워져 2) 가
+	 * 0 행인 요청도 1) 까지 되돌아가므로 남기지 않는다. 문장의 순서는 §6.2 그대로다. 이 조건은
+	 * {@code AttachmentServiceTest} 가 고정한다 — 집계 0 의 동시 지우기에서 WARN 정확히 1 회, 집계가 1 에서 0
+	 * 으로 가는 일관된 지우기에서 WARN 없음, 집계 0 인 글에서 2) 직전에 그 글이 지워지면 WARN 없음. 어긋난
+	 * 지우기의 WARN 하나는 {@code AttachmentControllerTest} 가 본다.
 	 *
 	 * @param accountId 검증된 JWT 의 {@code sub}
 	 */
 	@Transactional
 	public void delete(Long id, Long accountId) {
-		Attachment attachment = this.attachmentRepository.findByIdAndDeletedFalse(id)
+		// 0) 첨부와 그 글의 확인 — 지워진 글의 첨부도 AT001, 그다음 작성자인가. 거부는 쓰기 전에 난다
+		Attachment attachment = this.attachmentRepository.findActiveWithActivePost(id)
 				.orElseThrow(() -> new BusinessException(ErrorCode.ATTACHMENT_NOT_FOUND));
 		Post post = attachment.getPost();
 		if (!post.getWriterId().equals(accountId)) {
@@ -220,8 +236,8 @@ public class AttachmentService {
 
 		// 1) post 먼저. 0행(집계가 이미 0)이어도 2)를 그대로 한다 — 집계는 0 에 둔다
 		boolean decreased = this.postRepository.decreaseAttachmentCount(post.getId()) == 1;
-		// 2) 조건부 전환이 최종 판정이다. 0행이면 이미 지워진 것 — 던져서 1)의 감소까지 되돌린다
-		if (this.attachmentRepository.softDeleteIfActive(id) == 0) {
+		// 2) 조건부 전환이 최종 판정이다. 0행이면 0) 뒤에 그 첨부나 그 글이 지워진 것 — 던져서 1)의 감소까지 되돌린다
+		if (this.attachmentRepository.softDeleteIfActive(id, post.getId()) == 0) {
 			throw new BusinessException(ErrorCode.ATTACHMENT_NOT_FOUND);
 		}
 		if (!decreased) {
