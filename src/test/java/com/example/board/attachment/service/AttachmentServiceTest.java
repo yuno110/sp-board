@@ -61,8 +61,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * sp-docs/plan/phase2-board.md B-23 검증 표 중 HTTP 로 만들 수 없는 경로다 — 동시 올리기, INSERT 가
- * 실패하는 경로, 판정과 조건부 UPDATE 사이에 지워진 글. B-24 검증 표의 같은 첨부의 동시 지우기도
- * 여기다. 상태 코드·응답·판정 순서는
+ * 실패하는 경로, 판정과 조건부 UPDATE 사이에 지워진 글. B-24 검증 표의 같은 첨부의 동시 지우기와 B-35
+ * 검증 표의 ④(일관된 지우기의 WARN 없음)도 여기다. 상태 코드·응답·판정 순서는
  * {@link com.example.board.attachment.controller.AttachmentControllerTest} 가 본다.
  *
  * <p>정본은 sp-docs/domain-model.md §6.2 (흐름·상한의 원자적 판정·실패하면 쓴 파일을 지운다),
@@ -372,6 +372,35 @@ class AttachmentServiceTest {
 		assertThat(활성_첨부_수(post)).isZero();
 	}
 
+	/**
+	 * sp-docs/plan/phase2-board.md B-35 검증 표 <b>④「집계와 활성 첨부가 같은 글에서 하나를 지운다 →
+	 * {@code attachment_count} 가 1 준다, {@code AttachmentService} 의 WARN 없음」</b> (sp-docs/domain-model.md
+	 * §6 의 표의 어긋난 상태의 줄 — 감소가 1 행이면 어긋난 상태가 아니다).
+	 *
+	 * <p>위 테스트와 {@code AttachmentControllerTest} 는 어긋난 픽스처의 WARN 을 보고, 일관된 지우기의 「WARN
+	 * 없음」 은 보지 않았다 — {@code AttachmentService.delete} 의 WARN 조건을 늘 참으로 둔 변이가 첨부 테스트를
+	 * 모두 지났다 (2026-12-08 {@code D-47}). 그 변이는 여기서 빨개진다.
+	 *
+	 * <p><b>집계가 0 에 닿는 지우기(1 → 0)에서 본다</b> — 감소 뒤의 집계가 0 인지로 WARN 을 가르는 구현은
+	 * 일관된 글의 마지막 첨부를 지울 때마다 거짓 경보를 내는데, 집계가 0 에 닿지 않는 지우기로는 드러나지
+	 * 않는다 (B-35 리뷰가 쟀다 — 2 → 1 의 지우기에만 이 단언을 두었을 때 그 구현이 전체 스위트를 지났다).
+	 */
+	@Test
+	@DisplayName("집계와 활성 첨부가 하나씩인 글에서 그 첨부를 지우면 집계가 0 이 되고 WARN 을 남기지 않는다")
+	void 일관된_지우기는_WARN_을_남기지_않는다() throws Exception {
+		Post post = 게시글을_만든다(1407L);
+		파일과_첨부를_둔다(post, 1);
+		long 대상 = this.jdbcTemplate.queryForObject(
+				"SELECT id FROM attachment WHERE post_id = ?", Long.class, post.getId());
+
+		List<Level> 로그 = 서비스_로그_수준(() -> this.attachmentService.delete(대상, 1407L));
+
+		assertThat(커밋된_집계(post)).as("감소가 1 행이다 — 집계가 1 에서 0 으로 준다").isZero();
+		assertThat(활성_첨부_수(post)).isZero();
+		assertThat(로그).as("근거 행과 어긋난 상태가 아니다 — 집계가 0 에 닿아도 (sp-docs/domain-model.md §6 의 표)")
+				.isEmpty();
+	}
+
 	// --- 도구 ---
 
 	/** 동시 지우기의 성공 표지. 지우기는 돌려주는 값이 없다. */
@@ -575,6 +604,29 @@ class AttachmentServiceTest {
 	private static List<Path> 저장된_파일() throws IOException {
 		try (Stream<Path> entries = Files.list(storageRoot)) {
 			return entries.toList();
+		}
+	}
+
+	/**
+	 * 작업을 돌리는 동안 {@link AttachmentService} 가 남긴 로그 수준을 모은다 — {@code LikeServiceTest} 의
+	 * 같은 이름의 도구와 같다.
+	 */
+	private static List<Level> 서비스_로그_수준(Runnable 작업) {
+		Logger logger = (Logger) LoggerFactory.getLogger(AttachmentService.class);
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		Level original = logger.getLevel();
+		// 수집 결과가 주변 설정에 좌우되지 않게 수준을 이 안에서 정한다
+		logger.setLevel(Level.TRACE);
+		logger.addAppender(appender);
+		try {
+			작업.run();
+			return appender.list.stream().map(ILoggingEvent::getLevel).toList();
+		}
+		finally {
+			logger.detachAppender(appender);
+			logger.setLevel(original);
+			appender.stop();
 		}
 	}
 

@@ -212,8 +212,9 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	 *
 	 * <p>문장과 조건은 sp-docs/domain-model.md §6.2 의 첨부 삭제 1) 그대로다. <b>음수 방지가
 	 * {@code where} 절에 있다</b> ({@code p.attachmentCount > 0}). {@code deleted} 조건이 없는 것도
-	 * 그 문장의 모양이다. 0 행은 활성 첨부가 있는데 집계가 이미 0 인, 근거 행과 어긋난 상태이고 그
-	 * 처리는 부르는 쪽이 한다 (§6.2).
+	 * 그 문장의 모양이다. <b>0 행만으로는 근거 행과 어긋난 상태가 아니다</b> — 같은 첨부를 동시에 지우다
+	 * 진 요청도 0 행일 수 있다. 어긋난 상태는 부르는 쪽의 전환이 1 행일 때이고 (sp-docs/domain-model.md
+	 * §6 의 표), 그 판정과 처리는 부르는 쪽이 한다 (§6.2).
 	 *
 	 * <p>{@code clearAutomatically} 를 켜지 않는다. 부르는 쪽이 이 문장 다음에 {@code post} 를 다시
 	 * 읽지 않는다 — 0 행이어도 글을 읽지 않고 다음 단계로 가며 (§6.2), 첨부 삭제의 응답에는

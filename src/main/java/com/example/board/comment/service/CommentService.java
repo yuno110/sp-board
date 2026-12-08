@@ -19,6 +19,8 @@ import com.example.board.post.support.PostReader;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -60,6 +62,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Service
 public class CommentService {
+
+	private static final Logger log = LoggerFactory.getLogger(CommentService.class);
 
 	private final CommentRepository commentRepository;
 
@@ -313,16 +317,20 @@ public class CommentService {
 	 * <li>{@link PostRepository#decreaseCommentCount} — 1 행이면 {@code post} 행의 배타 락을
 	 * 쥔다. 0 행이면 집계가 이미 0 이다. 이 댓글이 아직 활성이면 근거 행과 어긋난 상태이고, 1차처럼
 	 * 2) 를 그대로 해 집계를 0 에 둔다. 그새 다른 요청이 이 댓글을 지웠으면 2) 가 0 행을 보고
-	 * 되돌린다. 어긋난 상태에 WARN 로그를 남기지 않는다 — sp-docs/plan/phase2-board.md B-17 이
-	 * 그렇게 정했고, 남길지는 같은 계획의 §4.3 이 정본 개정으로 넘겼다
+	 * 되돌린다. <b>1) 의 0 행만으로는 어긋난 상태가 아니다</b> — 둘을 가르는 것은 2) 다(아래 WARN 문단)
 	 * <li>{@link CommentRepository#softDeleteIfActive} — 0 행이면 이미 지워진 것이다. 404
 	 * {@code CM001} 을 던져 트랜잭션을 되돌린다 — 1) 의 감소도 함께 되돌아간다
+	 * <li>1) 이 0 행이었으면 WARN 한 줄을 남긴다 — 2) 가 1 행인 요청만 여기 닿는다. 활성 댓글이 있는데
+	 * 집계가 0 이었던, 근거 행과 어긋난 상태다 (sp-docs/domain-model.md §6 의 표)
 	 * </ol>
 	 *
 	 * <p><b>{@code post} 가 먼저인 이유는 락 순서다.</b> 댓글 행을 먼저 쓰면 답글 작성
-	 * ({@code post} → 부모 행의 FK 공유 락)과 순서가 반대라 교착할 것으로 본다 —
-	 * sp-docs/domain-model.md §6 의 블록인용(2026-11-11 {@code D-18})이 추정으로 적었다. 작성
-	 * 경로도 집계 증가를 INSERT 보다 먼저 한다({@link #create}).
+	 * ({@code post} → 부모 행의 FK 공유 락)과 순서가 반대라 교착할 것으로 본다 — 댓글 행을 먼저 쓰는
+	 * 순서는 재지 않았으므로 추정이다. 그 추정은 sp-docs/domain-model.md §6 의 댓글 삭제 블록인용의 앞 판이
+	 * 적었다(2026-11-11 {@code D-18}. 2026-12-06 {@code D-42} 가 그 블록인용을 고쳤다). 지금 순서는
+	 * 2026-11-19 I-07 이 실 MySQL 에서 쟀다 — 같은 부모에 답글을 동시에 쓰거나 답글 작성과 부모 삭제를
+	 * 겹쳐도 교착이 없었다 (sp-board {@code 7dab3bd} 의 커밋 메시지). 작성 경로도 집계 증가를 INSERT
+	 * 보다 먼저 한다({@link #create}).
 	 *
 	 * <p><b>1) 이 0 행일 때 {@code post} 행의 락은 DB 에 달렸다.</b> H2 는 쥐지 않는다: 집계를 0
 	 * 으로 어긋나게 둔 글에서, 답글이 {@code post} 를 갱신하고 INSERT 를 내기 직전에 그 부모를 이
@@ -343,6 +351,17 @@ public class CommentService {
 	 * <b>1차는 그렇지 않았다</b> — 엔티티의 {@code softDelete()} 를 더티 체킹으로 조건 없이
 	 * 저장해 전환이 언제나 성공했고, 같은 댓글의 동시 삭제 3건이 모두 성공해 집계를 3 줄였다(B-17
 	 * 이 고치기 전의 코드에 같은 테스트를 돌려 잰 값).
+	 *
+	 * <p><b>어긋난 상태의 WARN 은 「1) 이 0 행이고 2) 가 1 행」 일 때만 남긴다</b> —
+	 * sp-docs/domain-model.md §6 의 표의 어긋난 상태의 줄 그대로다 (2026-12-08 {@code D-47} 개정 — 집계를
+	 * 줄이는 경로가 모두 따른다). 1) 이 0 행인 것은 동시 삭제에서 먼저 커밋한 요청이 집계를 0 으로 내린
+	 * 경우에도 나는데, 그 요청은 2) 에서 0 행을 보고 되돌아가므로 어긋난 상태가 아니다 — 1) 의 0 행에 WARN
+	 * 을 붙이면 지는 요청마다 거짓 경보가 난다. 그래서 로그는 2) 뒤에 둔다. <b>감소 뒤의 집계가 0 인 것도
+	 * 어긋난 상태가 아니다</b> — 일관된 글의 마지막 댓글을 지우면 1) 이 1 행이고 집계가 0 이 된다. 응답과
+	 * 집계는 WARN 이 없을 때와 같다. 문구와 값은 {@code AttachmentService.delete} 의 줄을 따른다 —
+	 * {@code postId}·{@code commentId} 를 싣고 {@code accountId} 는 싣지 않는다(좋아요는 그것이 근거 행의
+	 * 키라서 싣는다). 이 조건은 {@code CommentServiceTest} 가 고정한다 — 어긋난 삭제에서 WARN 1 회, 집계 0
+	 * 의 동시 삭제에서 WARN 정확히 1 회, 집계가 1 에서 0 으로 가는 일관된 삭제에서 WARN 없음.
 	 *
 	 * <p><b>감소도 작성과 같은 좁은 UPDATE 다</b>
 	 * ({@link PostRepository#decreaseCommentCount}, sp-docs/plan/phase1.md §6 B-10). 엔티티를
@@ -366,10 +385,16 @@ public class CommentService {
 		validateWriterOrAdmin(comment, loginMember);
 
 		// 1) post 먼저. 0행(집계가 이미 0)이어도 2)를 그대로 한다
-		this.postRepository.decreaseCommentCount(comment.getPost().getId());
+		boolean decreased = this.postRepository.decreaseCommentCount(comment.getPost().getId()) == 1;
 		// 2) 조건부 전환이 최종 판정이다. 0행이면 이미 지워진 것 — 던져서 1)의 감소까지 되돌린다
 		if (this.commentRepository.softDeleteIfActive(comment.getId()) == 0) {
 			throw new BusinessException(ErrorCode.COMMENT_NOT_FOUND);
+		}
+		// 3) 1)이 0행이었으면 근거 행과 어긋난 상태다. 2) 뒤라야 되돌아가는 요청이 남기지 않는다
+		if (!decreased) {
+			log.warn("활성 댓글을 지웠는데 comment_count 가 이미 0 이다 — 근거 행과 집계가 어긋났다. "
+					+ "집계는 0 에 둔다. postId={}, commentId={}",
+					comment.getPost().getId(), comment.getId());
 		}
 	}
 

@@ -203,8 +203,9 @@ public class AttachmentService {
 	 * (2026-11-19 {@code D-23} 개정). 1) 이 0 행인 것은 동시 삭제에서 먼저 커밋한 요청이 집계를 0 으로 내린
 	 * 경우에도 나는데, 그 요청은 2) 에서 0 행을 보고 되돌아가므로 어긋난 상태가 아니다 — 1) 의 0 행에
 	 * WARN 을 붙이면 지는 요청마다 거짓 경보가 난다. 그래서 로그는 2) 뒤에 둔다. 문장의 순서는 §6.2
-	 * 그대로다. 이 조건은 {@code AttachmentServiceTest} 의 집계 0 동시 지우기 테스트가 고정한다 (WARN 정확히
-	 * 1 회).
+	 * 그대로다. 이 조건은 {@code AttachmentServiceTest} 가 고정한다 — 집계 0 의 동시 지우기에서 WARN 정확히
+	 * 1 회, 집계가 1 에서 0 으로 가는 일관된 지우기에서 WARN 없음. 어긋난 지우기의 WARN 하나는
+	 * {@code AttachmentControllerTest} 가 본다.
 	 *
 	 * @param accountId 검증된 JWT 의 {@code sub}
 	 */

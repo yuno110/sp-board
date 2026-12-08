@@ -9,6 +9,10 @@ import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.example.board.client.MemberClient;
 import com.example.board.comment.dto.CommentCreateRequest;
 import com.example.board.comment.dto.CommentPageCondition;
@@ -52,6 +56,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.orm.jpa.HibernatePropertiesCustomizer;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -301,14 +306,26 @@ class CommentServiceTest {
 	/**
 	 * 완료 기준 "삭제는 Soft Delete 다" 와 "댓글 삭제 시 1 감소한다". 행이 남는 것은
 	 * sp-docs/requirements/board.md §5 규칙 2 다.
+	 *
+	 * <p>sp-docs/plan/phase2-board.md B-35 검증표의 ③ 「집계와 활성 댓글이 같은 글에서 하나를 지운다 →
+	 * {@code comment_count} 가 1 준다, WARN 없음」 도 이 테스트다. 감소가 1 행이라 근거 행과 어긋난
+	 * 상태가 아니다 (sp-docs/domain-model.md §6 의 표). <b>집계가 0 에 닿는 삭제(1 → 0)에서 본다</b> —
+	 * 감소 뒤의 집계가 0 인지로 WARN 을 가르는 구현은 일관된 글의 마지막 댓글을 지울 때마다 거짓 경보를
+	 * 내는데, 집계가 0 에 닿지 않는 삭제로는 드러나지 않는다 (B-35 리뷰가 쟀다 — 3 → 2 의 삭제에만 이
+	 * 단언을 두었을 때 그 구현이 전체 스위트를 지났다). 전환 뒤에 조건 없이 WARN 을 남기는 구현도 여기서
+	 * 빨개진다. 어긋난 픽스처의 테스트들은 두 구현을 가르지 못한다 — 둘 다 어긋난 삭제에서는 WARN 하나를
+	 * 남긴다.
 	 */
 	@Test
-	@DisplayName("본인 댓글 삭제는 deleted = true 로 행을 남기고 comment_count 를 1 줄인다")
-	void 본인_댓글_삭제는_soft_delete_다() {
+	@DisplayName("본인 댓글 삭제는 deleted = true 로 행을 남기고 comment_count 를 1 줄이며 WARN 을 남기지 않는다")
+	void 본인_댓글_삭제는_soft_delete_다() throws Exception {
 		Post post = savedPost(808L);
 		Comment comment = 서비스로_작성한_댓글(post, 808L, "지울 댓글");
+		assertThat(커밋된_집계(post.getId()))
+				.as("집계와 활성 댓글이 같은 1 에서 시작해야 이 삭제가 집계를 0 에 닿게 한다")
+				.isEqualTo(1);
 
-		this.commentService.delete(comment.getId(), user(808L));
+		List<Level> 로그 = 서비스_로그_수준(() -> this.commentService.delete(comment.getId(), user(808L)));
 
 		assertThat(this.commentRepository.findById(comment.getId()))
 				.as("논리 삭제이므로 행은 남아 있다 (sp-docs/requirements/board.md §5 규칙 2)")
@@ -319,6 +336,8 @@ class CommentServiceTest {
 		assertThat(커밋된_집계(post.getId()))
 				.as("댓글 삭제 시 comment_count 가 1 감소한다 (sp-docs/domain-model.md §5)")
 				.isZero();
+		assertThat(로그).as("근거 행과 어긋난 상태가 아니다 — 집계가 0 에 닿아도 (sp-docs/domain-model.md §6 의 표)")
+				.isEmpty();
 	}
 
 	/** 검증표 "댓글 3개 작성 후 1개 삭제 → {@code comment_count = 2}". */
@@ -385,22 +404,31 @@ class CommentServiceTest {
 	 * <p><b>B-17 뒤로는 이 픽스처에서 감소가 먼저이고 0 행이다.</b> 그래도 댓글의 전환을 그대로
 	 * 하고 성공해야 한다 — sp-docs/plan/phase2-board.md B-17 검증표의 「집계가 이미 0 인 활성 댓글
 	 * 삭제」 가 이 테스트다. 감소의 0 행을 실패로 다뤄 되돌리는 구현은 여기서 예외로 빨개진다.
+	 *
+	 * <p><b>B-35 뒤로는 WARN 을 정확히 하나 남긴다</b> — 감소가 0 행이고 전환이 1 행이므로 근거 행과
+	 * 어긋난 상태다 (sp-docs/domain-model.md §6 의 표의 어긋난 상태의 줄, 2026-12-08 {@code D-47}).
+	 * sp-docs/plan/phase2-board.md B-35 검증표의 ① 도 이 테스트다. 로그는 {@code CommentService} 의 로거에
+	 * 붙여 모은다 ({@link #서비스_로그_수준}). WARN 을 감소 바로 뒤에 두는 구현도 여기서는 하나를 남긴다 —
+	 * 그 자리를 가르는 것은 같은 경우를 동시 요청으로 만든
+	 * {@link 삭제의_순서와_조건부_전환#집계_0_의_동시_삭제는_WARN_이_한_번이다()} 다.
 	 */
 	@Test
-	@DisplayName("집계가 0 인데 활성 댓글이 있어도 삭제 후 comment_count 가 음수가 되지 않는다")
-	void 집계는_음수가_되지_않는다() {
+	@DisplayName("집계가 0 인데 활성 댓글이 있어도 삭제 후 comment_count 가 음수가 되지 않고 WARN 을 하나 남긴다")
+	void 집계는_음수가_되지_않는다() throws Exception {
 		Post post = savedPost(811L);
 		Comment comment = savedComment(post, 811L, "집계에 안 잡힌 댓글");
 		assertThat(커밋된_집계(post.getId()))
 				.as("픽스처가 집계 0 으로 시작해야 이 테스트가 일한다")
 				.isZero();
 
-		this.commentService.delete(comment.getId(), user(811L));
+		List<Level> 로그 = 서비스_로그_수준(() -> this.commentService.delete(comment.getId(), user(811L)));
 
 		assertThat(this.commentRepository.findById(comment.getId()).orElseThrow().isDeleted())
 				.as("삭제가 일어나지 않았다면 아래 단언은 아무것도 보지 못한다")
 				.isTrue();
 		assertThat(커밋된_집계(post.getId())).isZero();
+		assertThat(로그).as("근거 행과 어긋난 상태를 WARN 한 줄로 드러낸다 (sp-docs/domain-model.md §6 의 표)")
+				.containsExactly(Level.WARN);
 	}
 
 	// --- 수정·삭제·목록은 member 를 호출하지 않는다 (sp-docs/api-contract.md §4.2) ---
@@ -1151,6 +1179,9 @@ class CommentServiceTest {
 	 * {@code update post} 에 세우면 1차 구현에서는 댓글 행의 쓰기가 집결 전에 일어나므로 「읽기가
 	 * 어느 쓰기보다 먼저」 를 강제하지 못한다.
 	 *
+	 * <p>sp-docs/plan/phase2-board.md <b>B-35</b> 검증표의 ② 도 여기다 — 같은 집결 도구로 집계 0 인 글의
+	 * 동시 삭제를 만든다 ({@link #집계_0_의_동시_삭제는_WARN_이_한_번이다()}).
+	 *
 	 * <p>픽스처의 {@code writerId} 는 971~979 를 쓴다. 바깥 클래스의 {@code @AfterEach} 는
 	 * 801~829 만 지우므로 이 대역은 여기서 지운다. {@code comment.post_id} 에 FK 가 있으므로
 	 * 댓글을 먼저 지운다.
@@ -1173,6 +1204,8 @@ class CommentServiceTest {
 		private static final long 영행_전환_대역 = 974L;
 
 		private static final long 경계_대역 = 975L;
+
+		private static final long 집계_0_동시_삭제_대역 = 976L;
 
 		/** 집결지·끼워넣은 쓰기를 기다리는 한도. 넘으면 강제가 일어나지 않은 것이므로 터진다. */
 		private static final int 대기_한도_초 = 10;
@@ -1254,6 +1287,60 @@ class CommentServiceTest {
 							.isInstanceOf(BusinessException.class)
 							.extracting(e -> ((BusinessException) e).getErrorCode())
 							.isEqualTo(ErrorCode.COMMENT_NOT_FOUND));
+		}
+
+		/**
+		 * sp-docs/plan/phase2-board.md B-35 검증표 <b>②「집계가 0 인 글의 같은 활성 댓글을 동시에 N건
+		 * 지운다 — 판정 읽기가 어느 쓰기보다 먼저 일어나게 강제한다」 → 성공 1, 나머지 404 {@code CM001},
+		 * {@code comment_count} 0, WARN 정확히 하나</b> (sp-docs/domain-model.md §6 의 표의 어긋난 상태의
+		 * 줄 — 전환이 0 행이라 되돌아가는 요청은 남기지 않는다).
+		 *
+		 * <p>집계가 0 이므로 모든 요청의 감소가 0 행이다. 그래서 WARN 을 감소 바로 뒤에 두는 구현은 요청
+		 * 수만큼 남긴다 — 전환이 1 행인 요청 하나만 남겨야 한다. <b>동시 테스트여야 하는 까닭</b> — 댓글은
+		 * 「감소 0 행 ∧ 전환 0 행」 을 순차로 만들 수 없다. 이미 지운 댓글은 판정이 404 로 먼저 거른다.
+		 * {@code AttachmentServiceTest} 의 {@code 집계_0_의_동시_지우기는_WARN_이_한_번이다} 와 같은
+		 * 측정이다.
+		 *
+		 * <p>근거 행과 어긋난 픽스처다 — 댓글을 서비스가 아니라 리포지터리로 두어 집계가 0 에서 시작한다.
+		 * 끼워넣기는 {@link #같은_댓글의_동시_삭제는_집계를_한_번만_줄인다()} 와 같고, 모든 요청이 감소를
+		 * 발행했는지 세어 강제가 일어났는지 본다 — 판정에서 404 를 받은 요청은 감소에 닿지 않으므로 그
+		 * 요청들 사이에서는 WARN 의 자리가 갈리지 않는다.
+		 */
+		@Test
+		@DisplayName("집계가 0 인 글의 같은 활성 댓글을 동시에 3건 지우면 하나만 성공하고 WARN 은 정확히 하나다")
+		void 집계_0_의_동시_삭제는_WARN_이_한_번이다() throws Exception {
+			Post post = 게시글을_만든다(집계_0_동시_삭제_대역);
+			Comment 지울_댓글 = this.commentRepository.saveAndFlush(Comment.builder()
+					.post(post)
+					.writerId(집계_0_동시_삭제_대역)
+					.writerNickname("댓글작성자")
+					.content("집계에 안 잡힌 댓글")
+					.build());
+			assertThat(커밋된_집계(post.getId()))
+					.as("픽스처가 집계 0 으로 시작해야 모든 요청의 감소가 0 행이다")
+					.isZero();
+			this.발행된_문장.비운다();
+			모든_스레드를_첫_쓰기_직전에_모은다();
+			AtomicReference<List<Throwable>> 실패 = new AtomicReference<>();
+
+			List<Level> 로그 = 서비스_로그_수준(() -> 실패.set(동시에_실행한다(
+					i -> this.commentService.delete(지울_댓글.getId(), user(집계_0_동시_삭제_대역)))));
+
+			assertThat(this.발행된_문장.발행된_post_UPDATE())
+					.as("모든 요청이 판정을 지나 감소를 발행했다 — 강제가 일어났다. 수집기가 꽂히지 않았으면 빈 목록이다")
+					.hasSize(동시_요청);
+			assertThat(실패.get())
+					.as("하나만 성공하고 나머지는 404 CM001 이다 — 전환이 0행인 요청")
+					.hasSize(동시_요청 - 1)
+					.allSatisfy(실패한_요청 -> assertThat(실패한_요청)
+							.isInstanceOf(BusinessException.class)
+							.extracting(e -> ((BusinessException) e).getErrorCode())
+							.isEqualTo(ErrorCode.COMMENT_NOT_FOUND));
+			assertThat(활성_댓글_수(post.getId())).as("성공한 요청이 그 댓글을 지웠다").isZero();
+			assertThat(커밋된_집계(post.getId())).as("집계는 0 에 둔다 — 음수로 내리지 않는다").isZero();
+			assertThat(로그)
+					.as("어긋난 상태는 전환에 성공한 요청 하나만 알린다 — 되돌아간 요청은 WARN 을 남기지 않는다")
+					.containsExactly(Level.WARN);
 		}
 
 		/** 검증표 <b>「발행된 문장의 순서」 → {@code update post} 가 {@code update comment} 보다 먼저다</b>. */
@@ -2331,6 +2418,37 @@ class CommentServiceTest {
 		Integer count = this.jdbcTemplate.queryForObject(
 				"SELECT COUNT(*) FROM comment WHERE content = ?", Integer.class, content);
 		return count == null ? 0 : count;
+	}
+
+	/**
+	 * 작업을 돌리는 동안 {@link CommentService} 가 남긴 로그 수준을 모은다 — {@code LikeServiceTest} 의
+	 * 같은 이름의 도구와 같다. 로거에 붙이므로 작업이 띄운 다른 스레드의 로그도 모은다.
+	 */
+	private static List<Level> 서비스_로그_수준(ThrowingRunnable 작업) throws Exception {
+		Logger logger = (Logger) LoggerFactory.getLogger(CommentService.class);
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		Level original = logger.getLevel();
+		// 수집 결과가 주변 설정에 좌우되지 않게 수준을 이 안에서 정한다
+		logger.setLevel(Level.TRACE);
+		logger.addAppender(appender);
+		try {
+			작업.run();
+			return appender.list.stream().map(ILoggingEvent::getLevel).toList();
+		}
+		finally {
+			logger.detachAppender(appender);
+			logger.setLevel(original);
+			appender.stop();
+		}
+	}
+
+	/** {@link #서비스_로그_수준} 이 돌리는 작업. 동시 실행의 대기가 던지는 검사 예외를 그대로 내보낸다. */
+	@FunctionalInterface
+	private interface ThrowingRunnable {
+
+		void run() throws Exception;
+
 	}
 
 }
