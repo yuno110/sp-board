@@ -173,8 +173,14 @@ public class GlobalExceptionHandler {
 	}
 
 	/**
-	 * multipart 크기 한도를 넘었다 — 개당 한도({@code max-file-size}) 또는 요청 한도
+	 * multipart 해석이 한도를 넘어 실패했다 — 예: 개당 한도({@code max-file-size})·요청 한도
 	 * ({@code max-request-size}).
+	 *
+	 * <p><b>크기가 아니어도 multipart 해석이 한도를 넘어 실패하면 이 예외로 온다</b> — 예: 파트 머리
+	 * ({@code server.tomcat.max-part-header-size})·파트 수({@code server.tomcat.max-part-count})·파일이
+	 * 아닌 파트의 합(Tomcat 의 {@code maxPostSize} — Boot 의 {@code server.tomcat.max-http-form-post-size}) — Spring 이
+	 * 해석 실패의 예외 사슬에서 한도를 넘었다는 낱말을 찾으면 이 예외로, 못 찾으면 {@link MultipartException} 으로
+	 * 바꾼다 (sp-docs/api-contract.md §8.1 의 {@code C008} 문단).
 	 *
 	 * <p><b>클라이언트 오류이므로 413 이고 {@code fieldErrors} 는 빈 배열이다</b>
 	 * (sp-docs/conventions.md §6.1, sp-docs/api-contract.md §8.1). 한도 위반은 컨트롤러를 고르기

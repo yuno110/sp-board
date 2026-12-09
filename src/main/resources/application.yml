@@ -52,6 +52,14 @@ server:
     # 크게 남으면 Tomcat 이 연결을 끊을 수 있다 — 큰 사진을 실수로 고른 사용자가 연결 오류가
     # 아니라 413 을 받게 하려는 값이다
     max-swallow-size: 10MB
+    # multipart 파트 하나의 머리(파일명을 실은 Content-Disposition 과 Content-Type)의 바이트 상한과 요청
+    # 하나의 파트 수 상한이다. 값과 그 셈은 sp-docs/tech-stack.md §4.5 이고, 넘으면 413 C008
+    # (sp-docs/api-contract.md §4.7). 두 줄은 짝이다 — 머리 줄만 지우면 Boot 기본값(512바이트)으로 돌아가
+    # 규칙 안의 긴 다바이트 파일명이 다시 413 이 되고, 파트 수 줄만 지우면 Tomcat 문서가 multipart 의
+    # 메모리로 어림하는 파트 머리 한도 × 파트 수 × 연결 수 × 2 가 Boot 기본값(512바이트·50)일 때의 네 배가
+    # 된다
+    max-part-header-size: 2KB
+    max-part-count: 10
   # X-Forwarded-For 로 remoteAddr 를 바꾸지 않는다 — 비로그인 조회자의 판정 키가 그 값을 쓰고,
   # 그 헤더는 클라이언트가 임의로 쓴다 (sp-docs/tech-stack.md §4.5, sp-docs/security.md §9).
   # 클라우드 플랫폼을 감지하지 않는 로컬 기본값과 같지만 의도를 보이려고 적는다 — Boot 는
