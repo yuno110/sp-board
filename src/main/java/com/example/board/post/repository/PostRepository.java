@@ -1,6 +1,8 @@
 package com.example.board.post.repository;
 
 import com.example.board.post.entity.Post;
+import com.example.board.post.entity.PostCategory;
+import java.time.LocalDateTime;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -35,6 +37,11 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	 * <p>삭제된 게시글은 목록·상세에서 제외한다 (sp-docs/requirements/board.md §5 규칙 1).
 	 * 그 판정을 {@link com.example.board.post.support.PostReader} 한 곳에 모으기 위해
 	 * {@code deleted = false} 를 쿼리에 둔다.
+	 *
+	 * <p><b>글 수정·삭제에서는 사전 확인이다 — 잠그지 않는 읽기다.</b> 404·403 판정과 순차의 거부는 이 확인에서 쓰기
+	 * 전에 난다. 확인 뒤 쓰기 전에 그 글이 지워지는 경합은 쓰는 문장이 다시 본다 — 수정은 {@link #updateIfActive},
+	 * 삭제는 {@link #softDeleteIfActive} 의 {@code deleted = false} 조건이고, 둘 다 0 행이면 부르는 쪽이 404
+	 * {@code P001} 을 던진다 (sp-docs/domain-model.md §6 의 글 수정·삭제 흐름, sp-docs/plan/phase2-board.md B-40).
 	 */
 	Optional<Post> findByIdAndDeletedFalse(Long id);
 
@@ -45,6 +52,80 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	 * <p>조건은 {@link #findByIdAndDeletedFalse} 와 같다 (sp-docs/requirements/board.md §5 규칙 1).
 	 */
 	boolean existsByIdAndDeletedFalse(Long id);
+
+	/**
+	 * 지워지지 않은 글 한 건의 제목·내용·카테고리를 고친다. 영향받은 행 수를 돌려준다 — 글이 지워졌으면 0 행이다.
+	 *
+	 * <p>문장과 조건은 sp-docs/domain-model.md §6 의 글 수정·삭제 흐름의 {@code PUT} 1) 그대로다
+	 * (sp-docs/plan/phase2-board.md B-40). <b>지워지지 않았는지의 판정과 쓰기가 한 문장이다</b>
+	 * ({@code deleted = false} 조건) — 댓글 수정의 {@code CommentRepository.updateContentIfActive} 와 같은 꼴이다.
+	 * 확인하는 행과 쓰는 행이 같아서 그렇게 둘 수 있다. 수정의 404·403 판정({@link #findByIdAndDeletedFalse})은
+	 * 잠그지 않는 읽기라 판정 뒤 쓰기 전에 그 글이 지워질 수 있다. 그래서 이 문장의 영향 행 수가 최종 판정이고,
+	 * 0 행이면 부르는 쪽이 404 {@code P001} 을 던진다 — 쓴 것이 없다 (sp-docs/requirements/board.md §5 규칙 11).
+	 *
+	 * <p><b>엔티티의 {@code update}·{@code changeCategory} 를 더티 체킹에 맡기지 않는다.</b> {@code Post} 의
+	 * {@code @DynamicUpdate} 로 그 UPDATE 는 바뀐 컬럼만 싣지만 {@code where} 에 {@code id} 만 걸어, 판정 뒤에 지워진
+	 * 글에 쓴다 — B-40 이 고치기 전의 코드에서 판정 뒤 쓰기 전에 그 글을 지우자 수정이 200 이었다
+	 * ({@code PostServiceTest} 의 B-40 중첩 클래스. 지운 글의 제목·내용이 바뀐 것은 2026-12-09 {@code D-54} 가 쟀다).
+	 *
+	 * <p><b>생략한 카테고리({@code null})는 {@code coalesce} 가 지킨다</b> — 생략하면 이 문장이 쓰는 때의 그 행의 값을
+	 * 다시 쓴다. 판정이 읽은 값으로 채우지 않는다 — 채우면 판정과 이 문장 사이에 커밋된 다른 수정의 카테고리를
+	 * 되돌린다 (sp-docs/domain-model.md §6 의 글 수정·삭제 흐름). 그 수정이 쓰고 커밋하기 전에 이 문장이 나가면 H2
+	 * 에서는 그 커밋을 기다린 뒤의 값을 지켰다 ({@code PostServiceTest} 의 B-40 중첩 클래스의 ⑦ — 실 MySQL 은 재지
+	 * 않았다). 생략 여부로 가른 두 문장 대신 이 꼴을 고른 까닭은 문장이 하나라 부르는 쪽에 가지가 없어서다. 부르는
+	 * 쪽은 응답을 만들 때 같은 규칙을 {@code Post.changeCategory} 로 떼어 낸 사본에 집행한다 — 두 곳의 규칙은 같아야
+	 * 한다.
+	 *
+	 * <p><b>{@code updated_at} 을 이 문장이 싣는다</b> — 벌크 UPDATE 는 감사 리스너를 지나지 않는다. 값은 부르는 쪽이
+	 * 감사가 쓰는 시각 제공자에서 받아 넘긴다 (sp-docs/domain-model.md §1.1). 같은 내용으로 고쳐도 이 문장이 나가
+	 * {@code updated_at} 이 바뀐다 — B-40 전의 더티 체킹은 바뀐 것이 없으면 UPDATE 를 내지 않았다.
+	 *
+	 * <p><b>{@code clearAutomatically} 를 켠다.</b> 부르는 쪽은 판정에서 읽은 그 글에 새 제목·내용·카테고리를 얹어
+	 * 응답을 만든다. 그 엔티티가 이 문장 뒤에 관리 상태로 남아 있으면 얹은 값이 커밋 때 더티 체킹의 조건 없는
+	 * UPDATE({@code update post set content=?,title=?,updated_at=? where id=?})로 하나 더 나간다 (D-54 가 쟀다). 비우면
+	 * 그 엔티티는 떼어 낸 사본이 되어 저장되지 않는다.
+	 *
+	 * <p>{@code flushAutomatically} 는 켜지 않는다. 부르는 쪽이 이 문장 앞에 쓰기 대기 중인 엔티티 변경을 두지 않는다는
+	 * 전제다 — 판정은 읽기뿐이다. 그 전제가 깨지면 이 설정으로는 막지 못한다 — {@code post} 의 대기 변경은 이 문장
+	 * 앞에 Hibernate 의 자동 flush 로 조건 없는 UPDATE 가 되어 먼저 나간다 (D-54 가 쟀다 — 경합에서는 이 문장이 0 행이라
+	 * 그 UPDATE 가 되돌아가 응답과 끝 상태로는 보이지 않는다). 그래서 이 문장 앞에서 관리 상태의 글을 건드리지 않는다.
+	 */
+	@Modifying(clearAutomatically = true)
+	@Query("update Post p set p.title = :title, p.content = :content, "
+			+ "p.category = coalesce(:category, p.category), p.updatedAt = :updatedAt "
+			+ "where p.id = :id and p.deleted = false")
+	int updateIfActive(@Param("id") Long id, @Param("title") String title, @Param("content") String content,
+			@Param("category") PostCategory category, @Param("updatedAt") LocalDateTime updatedAt);
+
+	/**
+	 * 지워지지 않은 글 한 건을 논리 삭제한다. 영향받은 행 수를 돌려준다 — 이미 지워졌으면 0 행이다.
+	 *
+	 * <p>문장과 조건은 sp-docs/domain-model.md §6 의 글 수정·삭제 흐름의 {@code DELETE} 1) 그대로다
+	 * (sp-docs/plan/phase2-board.md B-40). <b>지워지지 않았는지의 판정과 전환이 한 문장이다</b> — 댓글 삭제의
+	 * {@code CommentRepository.softDeleteIfActive} 와 같은 꼴이다. 삭제의 판정({@link #findByIdAndDeletedFalse})은
+	 * 잠그지 않는 읽기라 같은 글을 지우는 두 요청이 모두 지워지지 않은 글로 읽을 수 있다. 그래서 이 문장의 영향 행
+	 * 수가 최종 판정이고, 0 행이면 부르는 쪽이 404 {@code P001} 을 던지고 하위 댓글의 연쇄
+	 * ({@code CommentRepository.softDeleteByPostId})를 내지 않는다 — 연쇄는 그 글을 지운 요청에서 한 번만 돈다
+	 * (sp-docs/requirements/board.md §5 규칙 11).
+	 *
+	 * <p><b>엔티티의 {@code softDelete()} 로 바꿔 더티 체킹에 맡기지 않는다.</b> 그 UPDATE 는 {@code where} 에
+	 * {@code id} 만 건다 — B-40 이 고치기 전의 코드에서 판정 뒤 쓰기 전에 다른 요청이 같은 글을 지우자 나중 쪽도
+	 * 204 였다 ({@code PostServiceTest} 의 B-40 중첩 클래스. 나중 쪽도 연쇄의 문장을 다시 낸 것은 2026-12-09
+	 * {@code D-54} 가 쟀다).
+	 *
+	 * <p><b>{@code updated_at} 을 이 문장이 싣는다</b> — 벌크 UPDATE 는 감사 리스너를 지나지 않는다. B-40 전의 삭제가
+	 * 더티 체킹으로 {@code updated_at} 을 바꾸던 것을 지킨다 (sp-docs/domain-model.md §6 의 글 수정·삭제 흐름). 값은
+	 * 부르는 쪽이 감사가 쓰는 시각 제공자에서 받아 넘긴다 (§1.1). 하위 댓글의 연쇄와 댓글 삭제의 전환은
+	 * {@code updated_at} 을 바꾸지 않는다 — 그 차이를 맞추는 것은 이 문장 밖이다.
+	 *
+	 * <p><b>{@code clearAutomatically} 를 켠다</b> — {@link #updateIfActive} 와 꼴을 맞춘다. 삭제는 판정에서 읽은 글을
+	 * 이 문장 뒤에 바꾸지도 다시 읽지도 않으므로 켜든 끄든 쓰기가 같다 — D-54 의 시험판은 끈 꼴이었고 그 리뷰가 켠
+	 * 꼴로 쟀다(문장·연쇄·경합 결과가 같았다). {@code flushAutomatically} 를 켜지 않는 까닭은 {@link #updateIfActive}
+	 * 와 같다.
+	 */
+	@Modifying(clearAutomatically = true)
+	@Query("update Post p set p.deleted = true, p.updatedAt = :updatedAt where p.id = :id and p.deleted = false")
+	int softDeleteIfActive(@Param("id") Long id, @Param("updatedAt") LocalDateTime updatedAt);
 
 	/**
 	 * {@code comment_count} 를 1 올린다. 영향받은 행 수를 돌려준다 — 글이 없거나 지워졌으면 0 행이다.

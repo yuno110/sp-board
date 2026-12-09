@@ -22,7 +22,9 @@ import com.example.board.post.repository.PostRepository;
 import com.example.board.post.support.PostReader;
 import com.example.board.post.support.ViewCountJudge;
 import com.example.board.post.support.ViewerKeyFactory;
+import java.time.LocalDateTime;
 import java.util.List;
+import org.springframework.data.auditing.DateTimeProvider;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -58,6 +60,15 @@ public class PostService {
 	private final CommentRepository commentRepository;
 
 	/**
+	 * 수정·삭제가 싣는 {@code updated_at} 의 출처. <b>감사({@code BaseTimeEntity})가 쓰는 그 시각 제공자다</b> —
+	 * {@code JpaConfig} 의 {@code auditingDateTimeProvider}, 초로 자른 앱 시계 (sp-docs/domain-model.md §1.1).
+	 * 수정·삭제의 쓰기는 벌크 UPDATE 라 감사 리스너를 지나지 않으므로 그 값을 여기서 받아 문장에 싣는다 — 서비스에서
+	 * 시각을 새로 만들면 자르기가 두 곳이 된다 (sp-docs/plan/phase2-board.md B-40, {@code CommentService} 의 같은
+	 * 필드와 같다).
+	 */
+	private final DateTimeProvider auditingDateTimeProvider;
+
+	/**
 	 * 작성의 DB 트랜잭션. <b>{@code @Transactional} 로 메서드 전체를 감쌀 수 없어서</b> 템플릿을
 	 * 쓴다 — 감싸면 원격 호출이 그 안으로 들어간다. 메서드를 둘로 쪼개 한쪽에만 애노테이션을
 	 * 붙이는 방법은 자기 호출이라 프록시를 지나지 않아 <b>경계가 아예 생기지 않는다.</b>
@@ -91,6 +102,7 @@ public class PostService {
 			ViewerKeyFactory viewerKeyFactory,
 			PostLikeRepository postLikeRepository,
 			AttachmentRepository attachmentRepository,
+			DateTimeProvider auditingDateTimeProvider,
 			PlatformTransactionManager transactionManager) {
 
 		this.postRepository = postRepository;
@@ -102,6 +114,7 @@ public class PostService {
 		this.viewerKeyFactory = viewerKeyFactory;
 		this.postLikeRepository = postLikeRepository;
 		this.attachmentRepository = attachmentRepository;
+		this.auditingDateTimeProvider = auditingDateTimeProvider;
 		this.insertTransaction = new TransactionTemplate(transactionManager);
 		this.readTransaction = new TransactionTemplate(transactionManager);
 		this.readTransaction.setReadOnly(true);
@@ -302,16 +315,60 @@ public class PostService {
 	 * 남의 글을 공지로 바꾸려는 요청은 ADMIN 이어도 {@code P002} 다 (§8 의 "ADMIN 과 남의 글").
 	 * 판정은 카테고리가 {@code NOTICE} 로 바뀌거나 {@code NOTICE} 에서 바뀔 때만 하고, 바뀌지
 	 * 않는 수정(생략하거나 같은 값)은 거치지 않는다 (§8) — 그 조건이 {@link #movesNotice} 다.
-	 * 생략하면 지금 값을 유지하는 것은 {@code Post.changeCategory} 가 집행한다.
+	 *
+	 * <p><b>흐름은 sp-docs/domain-model.md §6 의 글 수정·삭제 흐름이다</b> — 0) 위의 판정(404 {@code P001} → 403
+	 * {@code P002} → 403 {@code P003}), 1) {@code deleted = false} 를 조건으로 건 UPDATE
+	 * ({@link PostRepository#updateIfActive}). <b>0) 은 잠그지 않는 읽기다</b> — 판정 뒤 쓰기 전에 그 글이 지워질 수
+	 * 있다. <b>그래서 1) 의 영향 행 수가 최종 판정이다</b> — 0 행이면 404 {@code P001} 이고 쓴 것이 없다
+	 * (sp-docs/requirements/board.md §5 규칙 11 — 지운 글은 고칠 수 없고, 수정이 지운 글에 쓰지 않는다).
+	 *
+	 * <p><b>0) 을 없애지 않는다</b> — 404 와 403 을 가르려면 행을 읽어야 하고 (sp-docs/api-contract.md §4.4), 거부가
+	 * 1) 에 닿지 않아 쓰기를 내지 않는다. 작성자·공지 판정을 1) 뒤로 옮기면 거부의 응답은 그대로이지만 그 거부가
+	 * {@code update post} 를 냈다가 되돌린다 — {@code PostServiceTest} 의 B-40 중첩 클래스가 거부의 문장을 본다.
+	 *
+	 * <p><b>읽어 둔 엔티티를 고쳐 더티 체킹으로 저장하지 않는다.</b> {@code Post} 의 더티 체킹 UPDATE 는 바뀐 컬럼만
+	 * 싣지만 {@code where} 에 {@code id} 만 걸어 판정 뒤에 지워진 글에 쓴다 — B-40 이 고치기 전의 이 메서드가 그랬다
+	 * (같은 중첩 클래스가 그 창을 잰다).
+	 *
+	 * <p><b>{@code updated_at} 은 1) 이 싣는다</b> — 벌크 UPDATE 는 감사 리스너를 지나지 않는다. 값은 감사가 쓰는
+	 * 시각 제공자의 것이다 ({@link #auditingDateTimeProvider}). 같은 내용으로 고쳐도 1) 을 낸다 — 바뀌는 것은
+	 * {@code updated_at} 뿐이다.
+	 *
+	 * <p><b>카테고리를 생략하면 지금 값을 유지한다</b> (sp-docs/requirements/board.md §8 의 수정 규칙). 저장 값은
+	 * 1) 의 {@code coalesce} 가 쓰는 때의 값으로 지키고, 0) 이 읽은 값으로 채우지 않는다
+	 * ({@link PostRepository#updateIfActive}). 응답의 사본에는 {@code Post.changeCategory} 가 {@code null} 을 받으면
+	 * 바꾸지 않는 것으로 같은 규칙을 집행한다 — 그래서 생략한 수정의 응답의 {@code category} 는 0) 이 읽은 값이다.
+	 * 그 사이에 다른 수정이 카테고리를 바꿨어도 그렇다 (sp-docs/plan/phase1.md D-54 의 「다루지 않는다」).
+	 *
+	 * <p><b>응답은 0) 이 읽은 엔티티로 만든다</b> — 1) 이 영속성 컨텍스트를 비워 떼어 낸 사본에 새 제목·내용·카테고리를
+	 * 얹는다 ({@code Post.update}·{@code changeCategory}). 떼어 낸 사본이라 그 변경은 저장되지 않는다 — 비우지 않으면
+	 * 커밋 때 더티 체킹의 조건 없는 UPDATE 가 하나 더 나간다 ({@link PostRepository#updateIfActive}). 1) 앞에서 그
+	 * 엔티티를 고치면 1) 직전의 자동 flush 가 그 UPDATE 를 먼저 낸다 — 그래서 얹는 것은 1) 뒤다. 응답의 모양은
+	 * 그대로다.
+	 *
+	 * <p><b>MySQL 의 반복 읽기에서 1) 은 0) 의 스냅숏에 묶이지 않는다</b> — sp-docs/domain-model.md §6 의 댓글 수정
+	 * 흐름이 인용한 MySQL 8.0 Reference Manual 17.7.2.3 의 Note(DML 은 막 커밋된 행에 닿을 수 있다)가 근거이고 실
+	 * MySQL 에서 재지 않았다. 그래서 1) 이 0) 뒤에 커밋된 삭제를 보고 0 행일 것으로 본다(추론). H2(READ COMMITTED)에서
+	 * 이 창에 삭제를 끼운 결과는 {@code PostServiceTest} 의 B-40 중첩 클래스가 잰다 — 쓰고 커밋하지 않은 삭제는 1) 이
+	 * 그 커밋을 기다린 뒤 0 행을 본다.
 	 */
 	@Transactional
 	public PostDetailResponse update(Long id, LoginMember loginMember, PostUpdateRequest request) {
+		// 0) 잠그지 않는 확인. 순차의 거부는 모두 여기서 난다 — 쓰기 전이다
 		Post post = this.postReader.getActiveById(id);
 		validateWriter(post, loginMember);
 		if (movesNotice(post.getCategory(), request.category())) {
 			validateNoticeRole(loginMember);
 		}
 
+		// 1) 판정과 쓰기가 한 문장이다. 0행이면 0) 뒤에 글이 지워졌다 — 쓴 것이 없다
+		LocalDateTime updatedAt = LocalDateTime.from(this.auditingDateTimeProvider.getNow().orElseThrow());
+		if (this.postRepository.updateIfActive(post.getId(), request.title(), request.content(),
+				request.category(), updatedAt) == 0) {
+			throw new BusinessException(ErrorCode.POST_NOT_FOUND);
+		}
+
+		// 1) 이 비워 떼어 낸 사본에 새 값을 얹어 응답만 만든다 — 저장되지 않는다
 		post.update(request.title(), request.content());
 		post.changeCategory(request.category());
 
@@ -334,8 +391,18 @@ public class PostService {
 	 * {@code PostServiceTest} 가 커밋 횟수를 직접 센다
 	 * (sp-docs/process/review-policy.md §4.1).
 	 *
-	 * <p>{@code post.deleted} 를 먼저 세우고 댓글을 지운다. {@code softDeleteByPostId} 의
-	 * {@code flushAutomatically} 가 그 변경을 같은 트랜잭션 안에서 내보낸다.
+	 * <p><b>흐름은 sp-docs/domain-model.md §6 의 글 수정·삭제 흐름이다</b> — 0) 위의 판정(404 {@code P001} → 403
+	 * {@code P002}), 1) {@code deleted = false} 를 조건으로 건 UPDATE ({@link PostRepository#softDeleteIfActive}),
+	 * 2) 하위 댓글의 연쇄({@code softDeleteByPostId}). <b>1) 의 영향 행 수가 최종 판정이다</b> — 0) 은 잠그지 않는
+	 * 읽기라 같은 글을 지우는 두 요청이 모두 지날 수 있다. 1) 이 0 행이면 404 {@code P001} 이고 2) 를 내지 않는다 —
+	 * 연쇄는 그 글을 지운 요청에서 한 번만 돈다 (sp-docs/requirements/board.md §5 규칙 11). {@code post} 를 먼저 쓰고
+	 * 댓글 행을 쓰는 차례는 그대로다 (sp-docs/domain-model.md §6 의 작성 흐름의 「2) 를 1) 앞에 두지 않는다」).
+	 *
+	 * <p><b>읽어 둔 엔티티의 {@code softDelete()} 를 더티 체킹으로 저장하지 않는다</b> — 그 UPDATE 는 {@code where} 에
+	 * {@code id} 만 건다. B-40 이 고치기 전의 이 메서드가 그랬고, 같은 글을 지우는 두 요청이 둘 다 204 였다
+	 * ({@code PostServiceTest} 의 B-40 중첩 클래스). {@code updated_at} 은 1) 이 싣는다 — {@link #update} 와 같은
+	 * 시각 제공자의 값이고, B-40 전의 삭제가 {@code updated_at} 을 바꾸던 것을 지킨다. MySQL 의 반복 읽기에서의 뜻도
+	 * {@link #update} 와 같다.
 	 *
 	 * <p><b>{@code MemberClient} 를 호출하지 않는다</b> (sp-docs/api-contract.md §4.2).
 	 * {@link #update} 와 같은 이유다.
@@ -346,10 +413,16 @@ public class PostService {
 	 */
 	@Transactional
 	public void delete(Long id, LoginMember loginMember) {
+		// 0) 잠그지 않는 확인. 순차의 거부는 모두 여기서 난다 — 쓰기 전이다
 		Post post = this.postReader.getActiveById(id);
 		validateWriterOrAdmin(post, loginMember);
 
-		post.softDelete();
+		// 1) 판정과 전환이 한 문장이다. 0행이면 0) 뒤에 다른 요청이 지웠다 — 쓴 것이 없고 2) 를 내지 않는다
+		LocalDateTime updatedAt = LocalDateTime.from(this.auditingDateTimeProvider.getNow().orElseThrow());
+		if (this.postRepository.softDeleteIfActive(post.getId(), updatedAt) == 0) {
+			throw new BusinessException(ErrorCode.POST_NOT_FOUND);
+		}
+		// 2) 하위 댓글의 연쇄. 1) 이 1행일 때만 낸다
 		this.commentRepository.softDeleteByPostId(id);
 	}
 

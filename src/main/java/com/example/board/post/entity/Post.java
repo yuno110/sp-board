@@ -43,14 +43,21 @@ import org.hibernate.annotations.DynamicUpdate;
  *
  * <p><b>{@code @DynamicUpdate} — 더티 체킹의 UPDATE 는 바뀐 컬럼만 싣는다</b>
  * (sp-docs/domain-model.md §6 의 규칙 「엔티티 갱신이 집계 컬럼을 싣지 않는다」,
- * sp-docs/plan/phase2-board.md B-18). 글 수정·삭제는 이 엔티티를 바꿔 더티 체킹으로 저장한다.
- * 이 설정이 없으면 그 UPDATE 가 모든 컬럼을 싣는다 — B-18 이 고치기 전에 잰 수정·삭제의 문장이
+ * sp-docs/plan/phase2-board.md B-18). B-18 때 글 수정·삭제는 이 엔티티를 바꿔 더티 체킹으로 저장했고,
+ * 이 설정이 없으면 그 UPDATE 가 모든 컬럼을 실었다 — B-18 이 고치기 전에 잰 수정·삭제의 문장이
  * {@code update post set attachment_count=?,category=?,comment_count=?,content=?,deleted=?,
  * like_count=?,title=?,updated_at=?,view_count=?,writer_id=?,writer_nickname=? where id=?} 였다.
  * 그 문장이 트랜잭션이 읽은 집계를 다시 써서, 읽기와 쓰기 사이에 다른 트랜잭션이 커밋한 좁은
  * UPDATE 의 증감을 지웠다 — {@code PostServiceTest} 의 B-18 끼워넣기에서 수정과 삭제 모두, 증가를
  * 끼우면 집계 넷 모두 1 이어야 할 값이 0 으로, 감소를 끼우면 감소 문장이 있는 셋 모두 0 이어야 할
  * 값이 1 로 남았다 (B-18 실측).
+ *
+ * <p><b>2026-12-09 B-40 부터 글 수정·삭제는 이 엔티티를 더티 체킹으로 저장하지 않는다</b> — 쓰기는
+ * {@code PostRepository} 의 조건부 UPDATE({@code updateIfActive}·{@code softDeleteIfActive})이고 그 문장들도
+ * 집계를 싣지 않는다 (sp-docs/domain-model.md §6 의 글 수정·삭제 흐름). 바뀐 컬럼만 싣는 더티 체킹의 UPDATE 도
+ * {@code where} 에 {@code id} 만 걸어 판정 뒤에 지워진 글에 썼다 ({@link #update(String, String)}·
+ * {@link #softDelete()} 의 주석). 이 설정은 위 규칙의 수단으로 남는다 — 관리 상태의 이 엔티티를 바꿔 저장하는
+ * 경로가 다시 생겨도 그 UPDATE 가 집계를 싣지 않는다.
  *
  * <p><b>집계 컬럼을 갱신 대상에서 빼는 매핑({@code @Column(updatable = false)})은 택하지
  * 않았다.</b> 엔티티 메서드({@link #increaseViewCount()}·{@link #increaseCommentCount()}·
@@ -161,10 +168,26 @@ public class Post extends BaseTimeEntity {
 	}
 
 	/**
-	 * 제목·내용 변경. <b>{@code writerId}·{@code writerNickname} 은 건드리지 않는다.</b>
+	 * 메모리 안의 제목·내용 변경. <b>{@code writerId}·{@code writerNickname} 은 건드리지 않는다.</b>
 	 *
 	 * <p>수정 시 작성자 스냅샷을 갱신하면 작성 당시 표시가 사라진다. 그래서 수정 경로는
 	 * member-service 를 호출하지 않는다 (sp-docs/requirements/board.md §3 규칙 7).
+	 *
+	 * <p><b>글 수정 경로는 이 메서드의 변경을 더티 체킹으로 저장하지 않는다</b> — 저장은
+	 * {@code PostRepository.updateIfActive} 의 조건부 UPDATE 가 한다 (sp-docs/plan/phase2-board.md B-40). 수정 경로는
+	 * 그 문장이 영속성 컨텍스트를 비운 뒤, 떼어 낸 사본에 이 메서드와 {@link #changeCategory} 로 새 값을 얹어 응답만
+	 * 만든다. 관리 상태의 엔티티에 부르면 더티 체킹이 {@code where id = ?} 로만 거는 UPDATE 가 하나 더 나간다 — 그
+	 * 조건부 UPDATE 뒤에 부르면 커밋 때 나가고(그 문장이 1 행이었으면 그 행의 락을 쥔 채라 지운 글에 쓰지는 않을
+	 * 것이다 — 추론), 앞에서 부르면 그 문장 직전의 자동 flush 때 먼저 나가 경합에서는 그 문장이 0 행이라 404 와 함께
+	 * 되돌아간다 (2026-12-09 {@code D-54} 가 쟀다). 어느 쪽이든 응답과 끝 상태로는 보이지 않고 {@code PostServiceTest}
+	 * 의 B-40 중첩 클래스의 ⑥ 이 그 문장을 본다. 조건부 UPDATE 없이 이 메서드의 더티 체킹으로 저장하면 판정 뒤 쓰기
+	 * 전에 지워진 글에 쓴다 — B-40 이 고치기 전의 코드에서
+	 * 판정 뒤 쓰기 전에 그 글을 지우자 수정이 200 이었다 ({@code PostServiceTest} 의 B-40 중첩 클래스. 지운 글의
+	 * 제목·내용이 바뀐 것은 2026-12-09 {@code D-54} 가 쟀다). <b>수정 경로를 이 메서드의 더티 체킹으로 되돌리면 그
+	 * 결함이 돌아온다.</b>
+	 *
+	 * <p>메서드는 B-03 의 도메인 메서드 표에 있다 (sp-docs/plan/phase1.md §6 B-03) — {@link #softDelete()} 가 남아
+	 * 있는 이유와 같다.
 	 */
 	public void update(String title, String content) {
 		this.title = title;
@@ -172,12 +195,21 @@ public class Post extends BaseTimeEntity {
 	}
 
 	/**
-	 * 카테고리 변경. <b>생략하면({@code null}) 지금 값을 유지한다</b>
+	 * 메모리 안의 카테고리 변경. <b>생략하면({@code null}) 지금 값을 유지한다</b>
 	 * (sp-docs/requirements/board.md §8 의 수정 규칙).
 	 *
 	 * <p>{@link #update(String, String)} 와 따로 둔다 — 그 메서드의 모양은 B-03 의 도메인 메서드
 	 * 표가 요구한다 (sp-docs/plan/phase2-board.md B-14). 공지 권한(403 {@code P003})의 판정은
 	 * 서비스가 하고, 이 메서드는 판정하지 않는다.
+	 *
+	 * <p><b>글 수정 경로는 이 메서드의 변경을 저장하지 않는다</b> — {@link #update(String, String)} 와 같이 떼어 낸
+	 * 사본에 불러 응답만 만든다 (sp-docs/plan/phase2-board.md B-40). <b>생략의 규칙은 두 곳에 있다</b> — 저장 값은
+	 * {@code PostRepository.updateIfActive} 의 {@code coalesce} 가 쓰는 때의 값으로 지키고, 이 메서드는 같은 규칙을
+	 * 응답의 사본에 집행한다. 두 곳의 규칙은 같아야 한다. 저장 값을 판정이 읽은 이 사본의 값으로 채우면 그 사이에
+	 * 커밋된 다른 수정의 카테고리를 되돌린다 (sp-docs/domain-model.md §6 의 글 수정·삭제 흐름) — 그래서 생략한 수정의
+	 * 응답은 판정이 읽은 카테고리를 싣는다.
+	 *
+	 * <p>메서드는 B-14 의 표(「{@code Post} 의 카테고리 바꾸기」)에 있다 (sp-docs/plan/phase2-board.md B-14).
 	 */
 	public void changeCategory(PostCategory category) {
 		if (category != null) {
@@ -185,7 +217,20 @@ public class Post extends BaseTimeEntity {
 		}
 	}
 
-	/** 논리 삭제. 행을 남긴다 — 하위 댓글의 연쇄 삭제는 서비스가 한다. */
+	/**
+	 * 메모리 안의 논리 삭제. 행을 남긴다.
+	 *
+	 * <p><b>글 삭제 경로는 이 메서드를 쓰지 않는다</b> — 전환은 {@code PostRepository.softDeleteIfActive} 의 조건부
+	 * UPDATE 가 하고, 하위 댓글의 연쇄는 그것이 1 행일 때 서비스가 낸다 (sp-docs/plan/phase2-board.md B-40). 이
+	 * 메서드는 조건 없이 {@code deleted} 를 바꾸고 더티 체킹이 {@code where id = ?} 로만 저장하므로, 같은 글을 지우는
+	 * 두 요청이 모두 지워지지 않은 글로 읽으면 둘 다 성공한다 — B-40 이 고치기 전의 코드에서 판정 뒤 쓰기 전에 다른
+	 * 요청이 그 글을 지우자 나중 쪽도 204 였고 연쇄의 문장을 다시 낸 결함이다 ({@code PostServiceTest} 의 B-40 중첩
+	 * 클래스, 2026-12-09 {@code D-54}). <b>삭제 경로를 이 메서드로 되돌리면 그 결함이 돌아온다.</b>
+	 *
+	 * <p><b>그래도 메서드가 남아 있는 이유는 B-03 이다.</b> B-03 의 도메인 메서드 표가 이 메서드를 담고, 완료 기준이
+	 * 그 표의 메서드가 모두 구현되어 있기를 요구한다 (sp-docs/plan/phase1.md §6 B-03) — {@link #increaseCommentCount()}
+	 * 가 남아 있는 이유와 같다.
+	 */
 	public void softDelete() {
 		this.deleted = true;
 	}
