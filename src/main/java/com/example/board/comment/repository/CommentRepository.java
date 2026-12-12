@@ -30,7 +30,7 @@ public interface CommentRepository extends JpaRepository<Comment, Long> {
 	 * {@code totalElements} 이고 그 값은 최상위 항목의 수다 (§4.5) — {@code comment_count}(답글을
 	 * 포함한 활성 댓글 수)와 다르다. 두 쿼리의 조건이 갈리면 페이지가 꽉 찰 때 그 값이 어긋난다 —
 	 * 꽉 차지 않은 페이지의 {@code totalElements} 는 건수 쿼리가 아니라 콘텐츠 크기에서 나온다
-	 * (sp-docs/process/review-policy.md §4.1 의 {@code PageImpl} 블록인용).
+	 * (sp-docs/review-cases.md §3 의 {@code PageImpl} 블록인용).
 	 *
 	 * <p><b>정렬을 쿼리에 박는다.</b> 호출 측이 {@code Sort} 를 넘기지 않는다 — 넘기지 않으면 순서가
 	 * 정해지지 않는 쪽이 아니라 이 쿼리의 순서가 된다. {@code OFFSET} 페이징에서 순서가 정해지지

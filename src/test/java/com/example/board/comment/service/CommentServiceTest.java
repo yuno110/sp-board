@@ -499,7 +499,7 @@ class CommentServiceTest {
 	 * <p>21건을 두고 기본 크기로 조회하므로 <b>첫 페이지가 꽉 찬다</b> — {@code PageImpl} 의
 	 * 마지막 페이지 보정({@code offset + content.size()})이 일어나지 않아
 	 * {@code totalElements} 단언이 건수 쿼리를 실제로 본다
-	 * (sp-docs/process/review-policy.md §4.1).
+	 * (sp-docs/review-cases.md §3).
 	 */
 	@Test
 	@DisplayName("목록은 created_at ASC, id ASC 이고 기본 20건이다")
@@ -538,7 +538,7 @@ class CommentServiceTest {
 	 * 없다. 자리로 남는 쪽은 {@link 답글} 이 본다.
 	 *
 	 * <p><b>건수 쿼리의 조건을 관측하려면 두 가지가 모두 필요하다</b>
-	 * (sp-docs/process/review-policy.md §4.1).
+	 * (sp-docs/review-cases.md §3).
 	 *
 	 * <p>하나는 <b>페이지가 꽉 차는 것</b>이다. {@code PageImpl} 은 마지막 페이지에서
 	 * {@code totalElements} 를 {@code offset + content.size()} 로 보정하므로, 결과가 한
@@ -655,26 +655,26 @@ class CommentServiceTest {
 	 * </table>
 	 *
 	 * <p><b>A 를 경계 관측의 몫으로 기대하지 않는다</b>
-	 * (sp-docs/process/review-policy.md §4.1). B-08 에서는 A 가 예외를 내지 않고 집계가 1
+	 * (sp-docs/review-cases.md §2.2). B-08 에서는 A 가 예외를 내지 않고 집계가 1
 	 * 그대로여서 경계 관측이 통과했고, B-10 이후에는 같은 A 가 예외로 먼저 터진다. 어느 쪽이
 	 * 잡는지가 항목·구현마다 다르다는 그 절의 지적이 그대로 재현됐다 — <b>단언은 "정확히 한
 	 * 번" 에만 걸려 있고 A 의 거동에 기대지 않는다.</b>
 	 *
-	 * <p><b>{@link #둘_다_롤백된다()} 의 두 단언이 각각 반증 가능하다</b>(§4.1). 집계 단언은
+	 * <p><b>{@link #둘_다_롤백된다()} 의 두 단언이 각각 반증 가능하다</b>(sp-docs/process/review-policy.md §4.1). 집계 단언은
 	 * 변이 B 가 그대로 빨갛게 만든다. 댓글 행 단언은 그 앞의 집계 단언에 가려지므로 따로
 	 * 측정했다 — <b>변이 B 에서 집계 단언을 지우면 댓글 행 단언이 빨개진다</b>(0 기대, 1
 	 * 관측 — 주입한 INSERT 가 커밋됐다). 둘 다 되돌렸다.
 	 *
-	 * <p><b>집계 2 는 측정값이고 예측값이 아니다</b>(§4.1 — 그 절의 앞 판이 숫자를 두 번
+	 * <p><b>집계 2 는 측정값이고 예측값이 아니다</b>(sp-docs/review-cases.md §2.2 — 옛 리뷰 정책의 앞 판이 숫자를 두 번
 	 * 틀렸다). 같은 변이의 집계가 항목마다 다르다. <b>단언은 "정확히 한 번" 에만 걸고 이
 	 * 수치에 걸지 않는다.</b>
 	 *
 	 * <p><b>C 가 핵심이고 행위 단언으로 잡히지 않는다</b>
-	 * (sp-docs/process/review-policy.md §4.1). 정상 경로는 두 효과가 여전히 둘 다 일어나므로
+	 * (sp-docs/review-cases.md §2.1). 정상 경로는 두 효과가 여전히 둘 다 일어나므로
 	 * 통과하고, 실패를 주입해도 "한 트랜잭션" 과 "첫 트랜잭션이 롤백된 두 트랜잭션" 이 관측상
 	 * 구별되지 않는다. 그래서 커밋 횟수를 직접 센다.
 	 *
-	 * <p><b>이 셋이 잡힌다는 것은 아무것도 증명하지 않는다</b>(§4.1). 변이 테스트는 반증
+	 * <p><b>이 셋이 잡힌다는 것은 아무것도 증명하지 않는다</b>(sp-docs/process/review-policy.md §4.1). 변이 테스트는 반증
 	 * 도구다 — 잡히지 않은 변이가 발견이다.
 	 *
 	 * <p>C 의 손상이 이 항목에서 뜻하는 것: <b>댓글은 있는데 집계가 그대로이거나, 집계만
@@ -1172,7 +1172,7 @@ class CommentServiceTest {
 	 * <li>전환을 감소보다 먼저 둔다 — 순서, 0행 경로(감소가 발행되지 않음). <b>동시 삭제는
 	 * 녹색이다</b> — 조건부 전환만으로 이중 감소는 막히므로 순서는 순서 테스트가 따로 본다
 	 * <li>전환의 0행을 무시한다 — 동시 삭제(3 기대, 1), 0행 경로(예외 없음)
-	 * <li>{@code noRollbackFor = BusinessException.class} (sp-docs/process/review-policy.md §4.1 의
+	 * <li>{@code noRollbackFor = BusinessException.class} (sp-docs/review-cases.md §2.1 의
 	 * 변이 B) — 동시 삭제(3 기대, 1), 0행 경로(2 기대, 1)
 	 * <li>두 쓰기를 각각 자기 트랜잭션으로 (변이 C) — 경계 관측(커밋 2), 동시 삭제, 0행 경로
 	 * <li>{@code @Transactional} 제거 (변이 A) — {@code flushAutomatically} 의 flush 가 활성
@@ -1718,7 +1718,7 @@ class CommentServiceTest {
 		 * 검증표 <b>「최상위 25개와 각 답글」 → 첫 페이지 최상위 20, {@code totalElements} 25, 답글
 		 * 전부</b>. 페이징의 단위가 최상위 항목이고 답글은 {@code size} 에 세지 않는다
 		 * (sp-docs/api-contract.md §4.5). 첫 페이지가 꽉 차므로 {@code totalElements} 단언이 건수
-		 * 쿼리를 본다 (sp-docs/process/review-policy.md §4.1 의 {@code PageImpl} 블록인용).
+		 * 쿼리를 본다 (sp-docs/review-cases.md §3 의 {@code PageImpl} 블록인용).
 		 *
 		 * <p><b>답글 수를 최상위마다 다르게 두고, 답글의 시각을 등록의 역순으로 박는다.</b> 답글이
 		 * 엉뚱한 최상위에 붙거나 일부만 실리면 최상위별 목록이 어긋나고, 답글을 {@code id} 로만
@@ -1767,7 +1767,7 @@ class CommentServiceTest {
 		/**
 		 * 검증표 <b>「활성 최상위 2·활성 답글이 있는 삭제된 최상위 1·답글 없는 삭제된 최상위 1,
 		 * {@code size=2} 의 첫 페이지」 → {@code totalElements} 3</b> — 페이지가 꽉 차 건수 쿼리를
-		 * 본다 (sp-docs/process/review-policy.md §4.1 의 {@code PageImpl} 블록인용).
+		 * 본다 (sp-docs/review-cases.md §3 의 {@code PageImpl} 블록인용).
 		 *
 		 * <p><b>3 이 다른 셈과 겹치지 않게 둔다.</b> 이 글에서 활성 최상위만 세면 2, 최상위를 모두
 		 * 세면 4, 답글을 포함한 활성 댓글을 세면({@code comment_count} 의 셈) 5 다 — 삭제된 최상위에

@@ -10,7 +10,7 @@ import org.springframework.transaction.TransactionExecutionListener;
 
 /**
  * 한 번의 호출이 그 호출의 스레드에서 커밋한 물리 트랜잭션을 모은다 — 「한 번의 호출에 커밋이 정확히
- * 한 번」 을 관측하는 수단이다 (sp-docs/process/review-policy.md §4.1).
+ * 한 번」 을 관측하는 수단이다 (sp-docs/review-cases.md §2.2).
  *
  * <p><b>트랜잭션 매니저를 스파이로 바꾸지 않는다.</b> 그 절의 표는 매니저 스파이를 수단으로 적지만,
  * 판정 행의 정리 작업({@code PostViewCleanup}, B-21)이 컨텍스트가 뜬 직후부터 주기마다 스케줄러
@@ -29,10 +29,10 @@ import org.springframework.transaction.TransactionExecutionListener;
  * <p><b>{@link #물리_커밋} 을 부른 스레드의 커밋만 모은다.</b> 관측하는 호출은 그 스레드에서 돌고,
  * 정리 작업의 커밋은 스케줄러 스레드에서 난다. <b>그래서 관측하는 호출이 커밋 하나를 다른 스레드로 넘기는
  * 결함은 세지 않는다</b> — 그 호출 안의 연쇄 삭제를 다른 스레드의 트랜잭션으로 넘긴 변이에서 매니저 스파이
- * 판은 「2」 로 빨갰고 이 기록기 판은 녹색이었다 (2026-11-17 B-21 리뷰 2라운드 실측). review-policy §4.1 의
+ * 판은 「2」 로 빨갰고 이 기록기 판은 녹색이었다 (2026-11-17 B-21 리뷰 2라운드 실측). review-cases.md §2.1 의
  * C 는 같은 스레드에서 연산마다 커밋하는 모양이고, 그 모양은 잡는다.
  *
- * <p><b>{@link TransactionExecution#isNewTransaction()} 이 참인 커밋만 모은다</b> — 그 절이 요구하는
+ * <p><b>{@link TransactionExecution#isNewTransaction()} 이 참인 커밋만 모은다</b> — review-cases.md §2.2 가 요구하는
  * 필터다. 매니저는 바깥 트랜잭션에 참여한 실행에는 커밋을 알리지 않고 savepoint 의 해제는 알린다
  * (spring-tx 6.2.19 의 {@code AbstractPlatformTransactionManager#processCommit}, 2026-11-17 확인) —
  * 어느 쪽도 물리 커밋이 아니다. 커밋이 실패한 실행도 모으지 않는다.

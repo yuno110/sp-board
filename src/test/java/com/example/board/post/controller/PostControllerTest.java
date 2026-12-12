@@ -972,7 +972,7 @@ class PostControllerTest {
 	 * 봉투는 §7.1, 항목은 §4.3 의 목록 모양이다 — 항목에 {@code content} 가 없다.
 	 *
 	 * <p>여기의 {@code totalElements} 는 한 페이지에 다 들어가는 결과라 보정된 값과 구별되지
-	 * 않으므로 건수 쿼리를 보지 않는다 (sp-docs/process/review-policy.md §4.1) — 검색 조건이
+	 * 않으므로 건수 쿼리를 보지 않는다 (sp-docs/review-cases.md §3) — 검색 조건이
 	 * 걸린 건수 쿼리를 관측하는 것은 {@code PostQueryRepositoryTest.삭제분_제외()} 다. 꽉 찬
 	 * 페이지만으로는 부족하고 조건이 <b>배제하는 행</b>이 픽스처에 있어야 하는데, 그 조건을
 	 * 갖춘 것이 그쪽이다. 이 테스트가 보는 것은 <b>응답의 모양</b>이다.
@@ -1028,7 +1028,7 @@ class PostControllerTest {
 	 * 조건을 떼어낸 건수와 붙인 건수가 같은 값이다 (측정값: 건수 쿼리에서
 	 * {@code keywordCondition} 을 떼어낸 변이가 이 테스트를 통과했다). 조건이 배제하는 행을 둔
 	 * 관측은 {@code PostQueryRepositoryTest.삭제분_제외()} 가 한다
-	 * (sp-docs/process/review-policy.md §4.1). <b>이 테스트가 보는 것은 절삭이다.</b>
+	 * (sp-docs/review-cases.md §3). <b>이 테스트가 보는 것은 절삭이다.</b>
 	 */
 	@Test
 	@DisplayName("size=51 은 50 으로 절삭된다")
@@ -1241,7 +1241,7 @@ class PostControllerTest {
 	 *
 	 * <p>{@code totalElements} 는 한 페이지에 다 들어가는 결과라
 	 * {@code PageImpl} 의 보정과 구별되지 않으므로 건수 쿼리를 보지 않는다
-	 * (sp-docs/process/review-policy.md §4.1). 작성자 조건이 붙은 건수 쿼리를 관측하는 것은
+	 * (sp-docs/review-cases.md §3). 작성자 조건이 붙은 건수 쿼리를 관측하는 것은
 	 * {@code PostQueryRepositoryTest.내가_쓴_글의_삭제분_제외()} 다.
 	 */
 	@Test
@@ -1891,7 +1891,7 @@ class PostControllerTest {
 	 * 두어 순서로 본다 — {@code latest} 로 나오면 단언이 깨진다.
 	 *
 	 * <p>건수 쿼리까지 AND 인지는 꽉 찬 페이지와 각 조건이 배제하는 행이 있어야 관측되고
-	 * (sp-docs/process/review-policy.md §4.1), 그것은
+	 * (sp-docs/review-cases.md §3), 그것은
 	 * {@code PostQueryRepositoryTest.카테고리는_검색_정렬과_AND_로_걸린다()} 가 본다. 그쪽은
 	 * 핸들러를 지나지 않으므로 이 테스트를 대신하지 않는다 — 핸들러가 {@code category} 대신
 	 * {@code null} 을 넘기는 변이에서 빨개진 것은 이 테스트 하나였다 (B-19 실측).

@@ -105,7 +105,7 @@ class PostQueryRepositoryTest {
 	/**
 	 * 첫 페이지가 <b>꽉 차므로</b> 여기의 {@code totalElements} 는 건수 쿼리를 실제로 본다 —
 	 * {@code PageImpl} 의 보정은 마지막 페이지에서만 일어난다
-	 * (sp-docs/process/review-policy.md §4.1).
+	 * (sp-docs/review-cases.md §3).
 	 */
 	@Test
 	@DisplayName("15건을 저장하면 첫 페이지가 10건이고 totalElements 가 15다")
@@ -127,7 +127,7 @@ class PostQueryRepositoryTest {
 
 		// 마지막 페이지의 totalElements 는 단언하지 않는다. 그 자리의 값은 보정된
 		// offset + content.size() 와 구별되지 않아 어떤 건수 쿼리에서도 15 가 된다
-		// (review-policy.md §4.1). 건수는 위의 첫 페이지가 본다
+		// (sp-docs/review-cases.md §3). 건수는 위의 첫 페이지가 본다
 		assertThat(last.getContent()).hasSize(5);
 		assertThat(last.isLast()).isTrue();
 	}
@@ -251,7 +251,7 @@ class PostQueryRepositoryTest {
 	 * 목록과 건수 <b>양쪽</b>에서 빠져야 한다. 두 쿼리를 따로 단언한다.
 	 *
 	 * <p><b>건수 쿼리의 조건을 관측하려면 두 가지가 모두 필요하다</b>
-	 * (sp-docs/process/review-policy.md §4.1).
+	 * (sp-docs/review-cases.md §3).
 	 *
 	 * <p>하나는 <b>페이지가 꽉 차는 것</b>이다. {@code PageImpl} 은 마지막 페이지에서
 	 * {@code totalElements} 를 {@code offset + content.size()} 로 보정하므로, 결과가 한 페이지에
@@ -309,7 +309,7 @@ class PostQueryRepositoryTest {
 	 * <b>목록과 건수 양쪽에서</b> 빠져야 하므로 두 쿼리를 따로 단언한다.
 	 *
 	 * <p>건수 쿼리의 조건을 관측하는 두 요건은 {@link #삭제분_제외()} 와 같다
-	 * (sp-docs/process/review-policy.md §4.1). 하나는 <b>페이지가 꽉 차는 것</b>이다 —
+	 * (sp-docs/review-cases.md §3). 하나는 <b>페이지가 꽉 차는 것</b>이다 —
 	 * {@code size} 를 2 로 두어 {@code offset 0 + 2 = 2} 가 올바른 건수 3 보다 작게 만든다.
 	 * 다른 하나는 <b>각 조건이 배제하는 행이 픽스처에 있는 것</b>이다. 그래서
 	 * {@code deleted} 를 위한 삭제분 하나와 <b>{@code writer_id} 를 위한 다른 작성자의 활성 행
@@ -429,7 +429,7 @@ class PostQueryRepositoryTest {
 	/**
 	 * 이 행이 보는 것은 <b>돌아온 목록</b>이다. 결과가 한 페이지에 다 들어가므로
 	 * {@code totalElements} 는 보정된 값과 구별되지 않고 건수 쿼리를 보지 않는다
-	 * (sp-docs/process/review-policy.md §4.1) — 조건 없는 건수 쿼리는
+	 * (sp-docs/review-cases.md §3) — 조건 없는 건수 쿼리는
 	 * {@link #열다섯건의_첫_페이지()} 가 꽉 찬 페이지로 본다.
 	 */
 	@Test
@@ -457,7 +457,7 @@ class PostQueryRepositoryTest {
 	 * 섞인다. 두 행의 조회수를 가장 크게 두어 섞이면 맨 앞에 오게 한다.
 	 *
 	 * <p><b>건수 쿼리는 꽉 찬 페이지로 본다</b> ({@link #삭제분_제외()} 와 같은 두 요건,
-	 * sp-docs/process/review-policy.md §4.1). {@code size} 를 2 로 두면 {@code offset 0 + 2} 가
+	 * sp-docs/review-cases.md §3). {@code size} 를 2 로 두면 {@code offset 0 + 2} 가
 	 * 올바른 건수 3 보다 작아 {@code PageImpl} 의 보정이 일어나지 않고, 위의 배제 행들이 건수
 	 * 쿼리의 조건도 가른다. 건수 쿼리에서만 카테고리 조건을 뺀 변이에서 빨개진 것은 이 테스트
 	 * 하나였다 (B-19 실측, {@code totalElements} 가 4).
