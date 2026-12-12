@@ -5,6 +5,7 @@ import com.example.board.global.common.ErrorResponse;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -43,20 +44,35 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
  * <p>응답 본문에 스택트레이스·SQL·내부 호스트명을 넣지 않는다 (§8). 그래서 예외 메시지를
  * 그대로 내보내지 않고 {@code ErrorCode} 의 고정 메시지만 쓴다.
  *
- * <p>{@code A001}·{@code A002}·{@code A003} 은 여기 없다. 인증 실패는 이 클래스에 닿기 전에
- * Security 필터 체인이 처리하므로 {@code AuthenticationEntryPoint}·{@code AccessDeniedHandler}
- * 가 낸다 — B-04 의 몫이다 (§6.1, sp-docs/api-contract.md §8.5).
+ * <p>필터 체인이 거부한 인증 실패({@code A001}·{@code A002}·{@code A003})는 이 클래스에 닿기 전에
+ * {@code AuthenticationEntryPoint} 가 내고, 필터의 인가 실패는 {@code AccessDeniedHandler} 가 낸다 —
+ * B-04 의 몫이다. 인자 해석({@code @CurrentMember}·{@code @OptionalCurrentMember})이 토큰을 거부한 것은
+ * {@link BusinessException} 으로 여기 온다 (§6.1, sp-docs/api-contract.md §8.5).
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
 	private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+	/**
+	 * {@link BusinessException} 을 그 코드의 응답으로 바꾼다.
+	 *
+	 * <p><b>그 코드에 챌린지가 있으면 {@code WWW-Authenticate} 로 싣는다</b> ({@link ErrorCode#challenge()},
+	 * sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」). 예외의 종류가 아니라 코드로 가른다 — 챌린지가
+	 * 있는 코드의 {@code BusinessException} 은 인자 해석이 토큰을 거부한 것이라고 전제한다. 2026-12-12 에 읽은
+	 * sp-board {@code 2d1b138} 에서 그 코드를 던진 것은 {@code CurrentMemberArgumentResolver.loginMember} 와 그것이
+	 * 부르는 claim 해석이었다 (sp-docs/plan/phase2-board.md 의 B-41). 다른 자리가 같은 코드를 던지면 그 401 에도
+	 * 실리므로, 그때는 예외의 종류로 가른다 (sp-docs/conventions.md §6.1). 갈래는 처리기를 늘리지 않고 여기 둔다 —
+	 * 핸들러 집합은 세 서비스가 같다 (§6.1).
+	 */
 	@ExceptionHandler(BusinessException.class)
 	public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException e) {
 		ErrorCode errorCode = e.getErrorCode();
 		log.warn("business exception: {}", errorCode.getCode());
-		return toResponse(errorCode);
+		ResponseEntity.BodyBuilder response = ResponseEntity.status(errorCode.getStatus());
+		errorCode.challenge().ifPresent(challenge -> response.header(HttpHeaders.WWW_AUTHENTICATE, challenge));
+		ErrorResponse error = new ErrorResponse(errorCode.getCode(), errorCode.getMessage(), List.of());
+		return response.body(ApiResponse.failure(error));
 	}
 
 	/** {@code @Valid} 검증 실패. 필드별 메시지를 {@code fieldErrors} 에 담는다. */

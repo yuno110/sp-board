@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.example.board.global.error.BusinessException;
 import com.example.board.global.security.LoginMember;
 import com.example.board.global.security.RoleClaimConverter;
 import com.example.board.global.security.SecurityErrorResponder;
@@ -21,10 +22,13 @@ import jakarta.servlet.Filter;
 import java.lang.reflect.RecordComponent;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -47,7 +51,8 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 /**
  * sp-docs/plan/phase1.md §6 B-04 의 "검증" 표를 테스트로 옮긴 것이다. CORS 처리가 거부한 요청의
- * 응답은 sp-docs/plan/phase2-board.md 의 B-33 이 더했다.
+ * 응답은 sp-docs/plan/phase2-board.md 의 B-33 이, 401 의 {@code WWW-Authenticate} 와 CORS 의 노출 헤더는
+ * 같은 계획의 B-41 이 더했다.
  *
  * <p>업무 경로의 정본은 sp-docs/api-contract.md §4, 인프라 경로는 sp-docs/security.md §5.1.1,
  * 인증 실패 코드의 경계는 sp-docs/api-contract.md §8.5 다.
@@ -69,6 +74,15 @@ class JwtAuthenticationTest {
 	 * 401 이상에서 고른다.
 	 */
 	private static final long ACCOUNT_ID = 401L;
+
+	/**
+	 * sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」 표 — {@code A001} 의 챌린지. 리터럴로 둔다 —
+	 * {@code ErrorCode} 에서 읽으면 그 표가 틀려도 녹색이다.
+	 */
+	private static final String A001_챌린지 = "Bearer realm=\"sp\"";
+
+	/** 같은 표 — {@code A002}·{@code A003} 의 챌린지. */
+	private static final String INVALID_TOKEN_챌린지 = "Bearer realm=\"sp\", error=\"invalid_token\"";
 
 	@DynamicPropertySource
 	static void jwtPublicKey(DynamicPropertyRegistry registry) {
@@ -101,7 +115,7 @@ class JwtAuthenticationTest {
 
 	@Test
 	@DisplayName("유효 토큰으로 POST /api/v1/posts 는 401 이 아니다")
-	void 유효_토큰으로_글_작성_경로를_통과한다() throws Exception {
+	void 유효_토큰으로_글_작성은_401_이_아니다() throws Exception {
 		this.mockMvc.perform(post("/api/v1/posts").header(HttpHeaders.AUTHORIZATION, bearer()))
 				.andExpect(notUnauthorized());
 	}
@@ -282,15 +296,21 @@ class JwtAuthenticationTest {
 				.andExpect(jsonPath("$.error.code").value("A001"));
 	}
 
+	/**
+	 * 진입점의 인가 실패다. 그 403 은 {@code WWW-Authenticate} 를 싣지 않는다 — 토큰을 거부한 것이 아니다
+	 * (sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」). 그 단언은 sp-docs/plan/phase2-board.md 의
+	 * B-41 이 더했다.
+	 */
 	@ParameterizedTest(name = "{0}")
 	@ValueSource(strings = {"/actuator", "/actuator/env", "/actuator/beans", "/actuator/metrics",
 			"/actuator/configprops", "/actuator/mappings"})
-	@DisplayName("health 외의 actuator 경로는 유효 토큰으로도 403 A004 다")
+	@DisplayName("health 외의 actuator 경로는 유효 토큰으로도 403 A004 이고 WWW-Authenticate 를 싣지 않는다")
 	void actuator_는_인증해도_403(String path) throws Exception {
 		this.mockMvc.perform(get(path).header(HttpHeaders.AUTHORIZATION, bearer()))
 				.andExpect(status().isForbidden())
 				.andExpect(jsonPath("$.error.code").value("A004"))
-				.andExpect(jsonPath("$.error.message").value("권한이 없습니다."));
+				.andExpect(jsonPath("$.error.message").value("권한이 없습니다."))
+				.andExpect(header().doesNotExist(HttpHeaders.WWW_AUTHENTICATE));
 	}
 
 	// --- 토큰 검증 (sp-docs/api-contract.md §6 §8.5) ---
@@ -467,6 +487,91 @@ class JwtAuthenticationTest {
 				.noneMatch(filter -> filter.getClass().getName().startsWith("com.example.board"));
 	}
 
+	// --- WWW-Authenticate (sp-docs/api-contract.md §8.5 의 「WWW-Authenticate」) ---
+
+	/**
+	 * 토큰 인증이 거부한 401 은 그 코드의 챌린지 하나를 싣는다 — sp-docs/plan/phase2-board.md 의 B-41 이다.
+	 *
+	 * <p>헤더의 값 목록이 그 하나와 같은지 본다 — 헤더가 둘이 되거나 다른 속성(예: {@code error_description})이
+	 * 붙으면 빨개진다. {@code MockMvc} 는 본문을 쓴 뒤에 단 헤더도 받으므로, 진입점이 본문보다 먼저 싣는지는
+	 * {@code SecurityErrorResponderTest} 가 내장 서버로 본다.
+	 */
+	@Test
+	@DisplayName("토큰 없이 인증 경로는 401 A001 이고 WWW-Authenticate 가 Bearer realm=\"sp\" 하나다")
+	void 토큰_없는_401_은_A001_의_챌린지_하나를_싣는다() throws Exception {
+		this.mockMvc.perform(get("/api/v1/posts/me"))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value("A001"))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, A001_챌린지));
+	}
+
+	/**
+	 * 필터가 거부한 토큰도 그 코드의 챌린지 하나다. 값은 예외의 종류가 아니라 코드를 따른다 — {@code b64token}
+	 * 문법 위반은 {@code A001} 이라 {@code error} 가 없다(프레임워크의 Bearer 진입점은 그 요청에
+	 * {@code error="invalid_token"} 을 냈다 — sp-docs/plan/phase1.md 의 D-55 가 쟀다).
+	 */
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("인증_경로에서_필터가_거부하는_토큰")
+	@DisplayName("거부되는 토큰을 실은 인증 경로의 401 은 그 코드의 WWW-Authenticate 하나를 싣는다")
+	void 거부되는_토큰의_401_은_그_코드의_챌린지_하나를_싣는다(String variant, String authorization, String code,
+			String challenge) throws Exception {
+		this.mockMvc.perform(get("/api/v1/posts/me").header(HttpHeaders.AUTHORIZATION, authorization))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value(code))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, challenge));
+	}
+
+	/** 각 줄의 코드는 sp-docs/api-contract.md §8.5 의 표, 챌린지는 같은 절의 「{@code WWW-Authenticate}」 표다. */
+	static Stream<Arguments> 인증_경로에서_필터가_거부하는_토큰() {
+		return Stream.of(
+				Arguments.of("b64token 문법 위반", "Bearer not!a!token", "A001", A001_챌린지),
+				Arguments.of("JWT 가 아닌 값", "Bearer notajwt", "A002", INVALID_TOKEN_챌린지),
+				Arguments.of("만료", "Bearer " + TestTokenFactory.expiredToken(ACCOUNT_ID, "USER"), "A003",
+						INVALID_TOKEN_챌린지));
+	}
+
+	/**
+	 * 서명은 맞고 {@code role} 이 열거 밖인 토큰은 필터를 지나 {@code @CurrentMember} 의 인자 해석이 거부한다
+	 * (sp-docs/api-contract.md §8.5 의 블록인용) — 그 401 도 챌린지를 싣는다. 거부한 자리를 해석된 예외로 함께
+	 * 본다 — 필터가 거부했다면 디스패치가 없어 비어 있다.
+	 */
+	@Test
+	@DisplayName("role 이 열거 밖인 토큰을 인자 해석이 거부한 401 A002 도 WWW-Authenticate 하나를 싣는다")
+	void 인자_해석이_거부한_401_도_챌린지를_싣는다() throws Exception {
+		MvcResult result = this.mockMvc.perform(get("/api/v1/posts/me")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + TestTokenFactory.accessToken(ACCOUNT_ID, "BOGUS")))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value("A002"))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, INVALID_TOKEN_챌린지))
+				.andReturn();
+
+		assertThat(result.getResolvedException())
+				.as("인자 해석이 거부해야 한다 — 필터가 거부했다면 디스패치가 없어 비어 있다")
+				.isInstanceOf(BusinessException.class);
+	}
+
+	/**
+	 * 무인증 경로에 실린 토큰을 필터가 거부한 401 도 싣는다 — 진입점은 요청의 경로로 가르지 않는다. 그 401 은
+	 * sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」 가 싣는다고 정한 필터의 401 이다 — 같은 절의
+	 * 「무인증 경로에 실린 토큰」 이 JWT 가 아닌 값을 인증 경로와 같은 401 로 두고 요청은 핸들러에 닿지 않는다고
+	 * 적는다. 그래서 필터가 거부했는지를 선택된 핸들러와 해석된 예외로 함께 본다.
+	 *
+	 * <p>sp-docs/plan/phase2-board.md B-41 의 검증표 밖이다 — B-41 의 구현 중에 오케스트레이터가 더하기로
+	 * 정했다(2026-12-12). 진입점이 경로로 가르는 구현이 여기서 빨개진다.
+	 */
+	@Test
+	@DisplayName("상세 조회(무인증 경로)에 디코더가 거부하는 토큰을 실은 401 A002 도 WWW-Authenticate 하나를 싣는다")
+	void 무인증_경로에_실린_토큰을_거부한_401_도_챌린지를_싣는다() throws Exception {
+		MvcResult result = this.mockMvc.perform(get("/api/v1/posts/1")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer notajwt"))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value("A002"))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, INVALID_TOKEN_챌린지))
+				.andReturn();
+
+		assertFilterChainRejected(result);
+	}
+
 	// --- STATELESS (sp-docs/security.md §1) ---
 
 	@Test
@@ -480,7 +585,7 @@ class JwtAuthenticationTest {
 	// --- CORS (sp-docs/security.md §1.1) ---
 
 	@Test
-	@DisplayName("CORS 의 메서드·헤더·allowCredentials 가 정본 값이고 * 가 없다")
+	@DisplayName("CORS 의 메서드·헤더·allowCredentials·노출 헤더가 정본 값이고 * 가 없다")
 	void cors_설정값이_정본과_일치한다() {
 		assertThat(this.corsConfigurationSource).isInstanceOf(UrlBasedCorsConfigurationSource.class);
 		CorsConfiguration configuration =
@@ -503,6 +608,11 @@ class JwtAuthenticationTest {
 		assertThat(configuration.getAllowCredentials())
 				.as("토큰을 Authorization 헤더로 보내므로 쿠키를 허용할 이유가 없다")
 				.isFalse();
+		// 노출 헤더는 비었다 — board 의 정본 값이다(sp-docs/security.md §1.1). 401 의 WWW-Authenticate 도
+		// 노출하지 않는다(sp-docs/api-contract.md §8.5). 이 단언은 sp-docs/plan/phase2-board.md 의 B-41 이 더했다
+		assertThat(configuration.getExposedHeaders())
+				.as("board 는 노출하는 응답 헤더가 없다 (sp-docs/security.md §1.1)")
+				.isNullOrEmpty();
 	}
 
 	@Test

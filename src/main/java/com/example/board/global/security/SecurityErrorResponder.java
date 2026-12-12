@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
@@ -41,14 +42,29 @@ public class SecurityErrorResponder implements AuthenticationEntryPoint, AccessD
 
 	private final ObjectMapper objectMapper;
 
+	/**
+	 * 인증 실패. <b>그 코드의 챌린지를 {@code WWW-Authenticate} 로 싣는다</b> ({@link ErrorCode#challenge()},
+	 * sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」). 요청의 경로로 가르지 않는다 — 무인증 경로에
+	 * 실린 토큰을 거부한 401 도 싣는다 (§8.5 의 「무인증 경로에 실린 토큰」).
+	 *
+	 * <p><b>본문을 쓰기 전에 싣는다</b> — 본문을 쓰면 응답이 커밋되어 그 뒤에 단 헤더는 서블릿 컨테이너가
+	 * 버린다({@code MockMvc} 는 받으므로 그것으로는 드러나지 않는다 — sp-docs/plan/phase1.md 의 D-55 리뷰
+	 * 3라운드가 쟀다).
+	 */
 	@Override
 	public void commence(
 			HttpServletRequest request,
 			HttpServletResponse response,
 			AuthenticationException authException) throws IOException {
-		write(response, failureCode(authException));
+		ErrorCode errorCode = failureCode(authException);
+		errorCode.challenge().ifPresent(challenge -> response.setHeader(HttpHeaders.WWW_AUTHENTICATE, challenge));
+		write(response, errorCode);
 	}
 
+	/**
+	 * 인가 실패. <b>챌린지를 싣지 않는다</b> — 이 403 은 토큰을 거부한 것이 아니다
+	 * (sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」).
+	 */
 	@Override
 	public void handle(
 			HttpServletRequest request,
