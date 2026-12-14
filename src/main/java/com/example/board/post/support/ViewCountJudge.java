@@ -1,5 +1,7 @@
 package com.example.board.post.support;
 
+import com.example.board.global.error.BusinessException;
+import com.example.board.global.error.ErrorCode;
 import com.example.board.post.entity.PostView;
 import com.example.board.post.repository.PostRepository;
 import com.example.board.post.repository.PostViewRepository;
@@ -54,6 +56,20 @@ import org.springframework.transaction.support.TransactionTemplate;
  * +1 하고, 그 +1 도 이 판정의 트랜잭션 안이다</b> (§9.3). 판정 행이 생기거나 기준 시각이 바뀐
  * 트랜잭션에서만 +1 이 남는다 (sp-docs/domain-model.md §6 의 표).
  *
+ * <p><b>+1 은 지워지지 않은 글에만 쓰고, 0 행이면 404 {@code P001} 을 던져 이 트랜잭션을 되돌린다</b> (§9.3 의 +1
+ * 행, sp-docs/domain-model.md §4.5 — 2026-12-14 {@code D-60}). 404 판정은 부르는 쪽의 잠그지 않는 읽기라 그 뒤 이
+ * 판정이 세기 전에 그 글이 지워질 수 있고, 0 행이 그 경우다. 되돌리면 판정 행의 INSERT 와 기준 시각의 갱신도 남지
+ * 않는다 — 지워진 글에 판정 행·기준 시각·{@code view_count} 를 쓰지 않는다. +1 을 부르는 자리 — 기준 시각을 옮긴
+ * 뒤와 INSERT 뒤 — 가 모두 {@link #increaseOrReject} 를 지난다. 처음 넣은 판정이 이 되돌림으로 끝나는 것도 §9.3 의
+ * 블록인용이 적은 남는 위험(처음 넣은 트랜잭션이 되돌아갈 때의 교착)의 원인이다.
+ *
+ * <p><b>판정 행의 문장(조건부 UPDATE·존재 확인·INSERT)에는 글 조건을 싣지 않고, 판정에 글을 읽는 문장을 더하지
+ * 않는다</b> (sp-docs/domain-model.md §4.5). 조건부 UPDATE 에 글의 {@code deleted} 를 {@code IN} 부분질의로 실으면
+ * MySQL 에서 그 부분질의가 글 행에 공유 락을 걸 수 있다. 판정의 첫머리에서 글을 읽으면 잠그지 않는 읽기는 그 뒤에
+ * 커밋된 삭제를 보지 못하고, 잠금 읽기는 같은 글을 보는 판정끼리 서로의 잠금을 기다리게 한다
+ * (sp-docs/plan/phase1.md D-60 의 「택하지 않은 것」). 판정의 문장 차례는 {@code ViewCountJudgeTest} 가, 판정 행의
+ * 문장에 글을 읽는 부분질의가 없는 것은 {@code PostServiceTest} 의 B-43 중첩 클래스가 본다.
+ *
  * <p><b>이 트랜잭션은 상세 조회의 읽기와 다르다</b> (§9.3). 판정 INSERT 의 UNIQUE 충돌은 정상
  * 결과인데 그 트랜잭션을 되돌림 전용으로 만든다 — 상세의 읽기와 한 트랜잭션이면 응답 직전의 커밋이
  * 실패한다. 그래서 {@code @Transactional} 이 아니라 템플릿이고, 이 클래스를 부르는 쪽
@@ -91,10 +107,13 @@ public class ViewCountJudge {
 	}
 
 	/**
-	 * 지금(앱 시계, 초 단위)으로 이 조회를 판정하고 커밋까지 끝낸다. 404 판정은 부르는 쪽이 먼저 한다
-	 * — 없는·삭제된 글의 판정 행을 만들지 않는다 (sp-docs/domain-model.md §4.5).
+	 * 지금(앱 시계, 초 단위)으로 이 조회를 판정하고 커밋까지 끝낸다. 404 판정은 부르는 쪽이 먼저 한다 — 그 판정은
+	 * 잠그지 않는 읽기라 그 뒤 이 판정이 세기 전에 그 글이 지워질 수 있고, 그때는 +1 이 0 행이라 이 판정이 되돌린다.
+	 * 없는·삭제된 글의 판정 행을 남기지 않는다 (sp-docs/requirements/board.md §9.3, sp-docs/domain-model.md §4.5).
 	 *
 	 * @param viewerKey {@link ViewerKeyFactory} 가 만든 판정 키
+	 * @throws BusinessException {@code P001} — 404 판정 뒤 이 판정이 세기 전에 그 글이 지워졌다. 판정의 트랜잭션은
+	 *         되돌아갔다
 	 */
 	public void judge(Long postId, String viewerKey) {
 		judge(postId, viewerKey, LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS));
@@ -110,12 +129,15 @@ public class ViewCountJudge {
 	 * <li>INSERT — 성공하면 +1 한다. UNIQUE 충돌이면 같은 키의 동시 조회가 먼저 넣은 것이고 집계하지
 	 * 않는다 ({@link #insertView})
 	 * </ol>
+	 *
+	 * <p>1) 과 3) 의 +1 은 {@link #increaseOrReject} 다 — 0 행이면 그 글이 판정 중에 지워진 것이고, 404 {@code P001}
+	 * 을 던져 이 트랜잭션을 되돌린다. 1) 이 옮긴 기준 시각도 3) 이 넣은 판정 행도 남지 않는다.
 	 */
 	void judge(Long postId, String viewerKey, LocalDateTime now) {
 		this.judgeTransaction.executeWithoutResult(status -> {
 			// 1) 창이 지난 행이면 기준 시각을 옮기고 센다
 			if (this.postViewRepository.renewViewedAt(postId, viewerKey, now, now.minus(WINDOW)) == 1) {
-				this.postRepository.increaseViewCount(postId);
+				increaseOrReject(postId);
 				return;
 			}
 			// 2) 0행 — 행이 있으면 24시간 안이다
@@ -127,8 +149,20 @@ public class ViewCountJudge {
 				status.setRollbackOnly();
 				return;
 			}
-			this.postRepository.increaseViewCount(postId);
+			increaseOrReject(postId);
 		});
+	}
+
+	/**
+	 * +1 한다. <b>0 행이면 404 판정 뒤에 그 글이 지워진 것이다</b> — {@link PostRepository#increaseViewCount} 는
+	 * 지워지지 않은 글에만 쓴다. {@code P001} 을 던져 템플릿이 이 판정의 트랜잭션을 되돌리게 한다
+	 * (sp-docs/requirements/board.md §9.3 의 +1 행). 0 행을 무시하고 커밋하면 첫 조회의 판정 행과 창이 지난 조회의
+	 * 옮긴 기준 시각이 지워진 글에 남는다 (sp-docs/plan/phase2-board.md B-43).
+	 */
+	private void increaseOrReject(Long postId) {
+		if (this.postRepository.increaseViewCount(postId) == 0) {
+			throw new BusinessException(ErrorCode.POST_NOT_FOUND);
+		}
 	}
 
 	/**

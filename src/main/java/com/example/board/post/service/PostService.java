@@ -200,9 +200,11 @@ public class PostService {
 	 * 템플릿이 그 트랜잭션에 참여한다 — 판정이 응답의 트랜잭션과 갈라지지 않고, 응답의 읽기가 판정
 	 * 전에 시작된 트랜잭션 안이 된다. 읽기는 {@code readOnly} 다 (sp-docs/conventions.md §5).
 	 *
-	 * <p><b>404 판정과 응답의 읽기 사이에 창이 있다.</b> 그 사이에 글 삭제가 커밋되면 판정 행과 +1
-	 * 이 삭제된 글에 남을 수 있고 응답은 404 {@code P001} 이다 (코드 읽기). 판정은 글의 삭제 여부를
-	 * 다시 보지 않는다. 삭제된 글은 보이지 않으므로 드러나지 않는다.
+	 * <p><b>404 판정 뒤 판정이 세기 전의 창은 판정이 닫는다</b> (sp-docs/requirements/board.md §9.3 의 +1 행). 404
+	 * 판정은 잠그지 않는 읽기라 그 사이에 그 글이 지워질 수 있다 — 판정의 +1 이 지워지지 않은 글에만 쓰고, 0 행이면
+	 * 판정이 자기 트랜잭션을 되돌리고 404 {@code P001} 을 던진다. 지워진 글에 판정 행·기준 시각·{@code view_count} 가
+	 * 남지 않는다 ({@link ViewCountJudge}). 판정이 센 뒤 3) 앞에 지워진 글은 그대로 404 {@code P001} 이고 판정이
+	 * 남는다 — 지워지기 전에 센 조회다.
 	 *
 	 * @param loginMember 유효한 토큰의 계정. 토큰이 없으면 {@code null} — 유효하지 않은 토큰은
 	 *        여기 오지 않고 401 이다 (sp-docs/api-contract.md §4.8)
@@ -213,7 +215,7 @@ public class PostService {
 		// 1) 404 — 판정보다 먼저다
 		this.readTransaction.executeWithoutResult(status -> this.postReader.requireActive(id));
 
-		// 2) 판정 — 자기 트랜잭션에서 커밋까지 끝난다
+		// 2) 판정 — 자기 트랜잭션에서 커밋까지 끝난다. 1) 뒤 판정이 세기 전에 그 글이 지워졌으면 되돌리고 P001 을 던진다
 		this.viewCountJudge.judge(id, this.viewerKeyFactory.keyOf(loginMember, remoteAddr));
 
 		// 3) 판정 커밋 뒤에 시작한 읽기

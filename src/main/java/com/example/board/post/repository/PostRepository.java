@@ -191,7 +191,7 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	int decreaseCommentCount(@Param("id") Long id);
 
 	/**
-	 * {@code view_count} 를 1 올린다. 영향받은 행 수를 돌려준다.
+	 * {@code view_count} 를 1 올린다. 영향받은 행 수를 돌려준다 — 글이 없거나 지워졌으면 0 행이다.
 	 *
 	 * <p><b>좁은 UPDATE 다 — {@code view_count} 한 컬럼만 싣는다</b>
 	 * (sp-docs/plan/phase1.md §6 B-11). 상세 조회가 읽어 둔 엔티티의 조회수를 메모리에서
@@ -221,9 +221,20 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	 * 나갔다 — 조건부 UPDATE 는 벌크 문장이고 INSERT 는 {@code saveAndFlush} 다 (코드 읽기). 켤 이유가
 	 * 있는 것은 호출 시점에 쓰기 대기 중인 변경을 들고 있는 경로다 (B-17 전의 댓글 삭제 경로가 그랬다).
 	 *
-	 * <p>{@code deleted} 조건을 이 문장에 두지 않는다. 삭제된 게시글을 없는 것으로 보는 판정은
-	 * {@link com.example.board.post.support.PostReader} 가 하고, 상세 조회가 그 판정을 먼저 지난 뒤
-	 * 조회수 판정이 이 문장을 발행한다 — 조건을 여기 복제하면 같은 규칙이 두 군데에서 각각 늙는다.
+	 * <p><b>글의 {@code deleted = false} 가 조건이다</b> (sp-docs/requirements/board.md §9.3 의 +1 행,
+	 * sp-docs/domain-model.md §4.5). 상세 조회의 404 판정({@link com.example.board.post.support.PostReader#requireActive})
+	 * 은 잠그지 않는 읽기라 그 뒤 조회수 판정이 세기 전에 그 글이 지워질 수 있고, 조회수 판정은 글을 다시 읽지 않는다 —
+	 * 그 삭제는 이 조건이 본다. 404 판정과 조회수 판정이 한 트랜잭션이어도 같다 — 잠그지 않는 읽기는 그 뒤에 커밋되는
+	 * 삭제를 막지 않는다. 조건은 404 판정과 같은 규칙(sp-docs/requirements/board.md §5 규칙 1)이고 보는 때가 다르다 —
+	 * 404 판정은 조회수 판정 앞의 글을, 이 조건은 이 문장이 쓰는 때의 글을 본다.
+	 *
+	 * <p><b>0 행이면 404 판정 뒤에 그 글이 지워진 것이고, 부르는 쪽
+	 * ({@link com.example.board.post.support.ViewCountJudge})이 조회수 판정의 트랜잭션을 되돌리고 404 {@code P001} 을
+	 * 던진다</b> — 판정 행의 INSERT 와 기준 시각의 갱신도 남지 않는다. 이 조건이 없던 문장은 그 경합에서 응답은 404
+	 * 였지만 지워진 글에 첫 조회는 판정 행과 +1 을, 창이 지난 조회는 옮긴 기준 시각과 +1 을 남겼다 (2026-12-14
+	 * {@code D-60} 이 사본의 H2 에서 쟀다 — {@code PostServiceTest} 의 B-43 중첩 클래스가 그 창을 잰다). 그 글을 쓰고
+	 * 커밋하지 않은 삭제가 있으면 이 문장은 그 행의 락을 기다린 뒤 0 행을 본다 — H2 에서 잰 것이고(같은 중첩 클래스),
+	 * MySQL 에서의 뜻은 문서와 추론이며 실 MySQL 에서 재지 않았다 (sp-docs/domain-model.md §4.5).
 	 *
 	 * <p><b>발행된 {@code update post} 가 정확히 하나인지를 보는 단언이 막는 것은 더티
 	 * 엔티티다.</b> 이 문장을 그대로 두고 엔티티의 {@code increaseViewCount()} 를 함께 부르면
@@ -233,7 +244,7 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	 * {@code post} 변경이 자동으로 내보내진다 (측정값: 두 문장이 순서만 바뀌어 발행된다).
 	 */
 	@Modifying(clearAutomatically = true)
-	@Query("update Post p set p.viewCount = p.viewCount + 1 where p.id = :id")
+	@Query("update Post p set p.viewCount = p.viewCount + 1 where p.id = :id and p.deleted = false")
 	int increaseViewCount(@Param("id") Long id);
 
 	/**

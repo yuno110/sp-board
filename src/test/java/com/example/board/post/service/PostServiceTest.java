@@ -27,6 +27,8 @@ import com.example.board.post.dto.PostUpdateRequest;
 import com.example.board.post.entity.Post;
 import com.example.board.post.entity.PostCategory;
 import com.example.board.post.repository.PostRepository;
+import com.example.board.post.support.PostViewCleanup;
+import com.example.board.post.support.ViewerKeyFactory;
 import com.example.board.support.PhysicalCommitRecorder;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -124,6 +126,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>B-40 의 중첩 클래스({@link 수정_삭제의_조건부_쓰기})는 1391~1399 를 쓰고 그 클래스의
  * {@code @AfterEach} 가 지운다. 고른 날과 까닭은 그 클래스의 주석에 있다.
+ *
+ * <p>B-43 의 중첩 클래스({@link 조회수_판정_중의_글_삭제})는 1511~1519 를 쓰고 그 클래스의
+ * {@code @AfterEach} 가 지운다. 고른 날과 까닭은 그 클래스의 주석에 있다.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -162,6 +167,15 @@ class PostServiceTest {
 
 	@MockitoBean
 	private MemberClient memberClient;
+
+	/**
+	 * 판정 행의 정리 작업을 대역으로 바꾼다 — 중첩 클래스도 이 대역을 상속하므로, 이 클래스와 중첩 클래스의 컨텍스트에서는
+	 * 정리가 판정 행을 지우지 않는다. B-43 의 중첩 클래스({@link 조회수_판정_중의_글_삭제})가 이 대역을 전제한다 — 실제 시계로
+	 * 창이 지난 판정 행을 두므로 정리가 그 행을 지울 수 있다. 그 클래스가 아니라 여기 두는 까닭은 그 클래스의 주석에 있다.
+	 * 정리 작업 자체(지우는 행·등록된 주기·삭제의 예외)는 {@code PostViewCleanupTest} 가 본다.
+	 */
+	@MockitoBean
+	private PostViewCleanup postViewCleanup;
 
 	@AfterEach
 	void 픽스처_정리() {
@@ -1857,9 +1871,9 @@ class PostServiceTest {
 		 * 넷 모두 본다.
 		 *
 		 * <p>삭제는 {@code comment_count} 를 그대로 둔다 (sp-docs/domain-model.md §5 의 표) — 그래서
-		 * 끼운 증가가 그대로 남는 것이 기대값이다. 증가의 좁은 UPDATE 는 {@code view_count} 말고
-		 * 모두 {@code deleted = false} 를 조건으로 갖지만(2026-12-08 B-36 부터 {@code comment_count} 도), 끼우는 시점에 삭제는 아직 쓰지
-		 * 않았으므로 1 행이다 — {@link 끼워넣기#확인한다} 가 그것을 본다.
+		 * 끼운 증가가 그대로 남는 것이 기대값이다. 증가의 좁은 UPDATE 는 모두 {@code deleted = false} 를
+		 * 조건으로 갖지만(2026-12-08 B-36 부터 {@code comment_count} 도, 2026-12-14 B-43 부터 {@code view_count} 도),
+		 * 끼우는 시점에 삭제는 아직 쓰지 않았으므로 1 행이다 — {@link 끼워넣기#확인한다} 가 그것을 본다.
 		 */
 		@ParameterizedTest(name = "{0}")
 		@EnumSource(집계.class)
@@ -2959,6 +2973,518 @@ class PostServiceTest {
 	}
 
 	/**
+	 * sp-docs/plan/phase2-board.md <b>B-43</b> 의 검증표 ①~④ 다 — 조회수 판정이 판정 중에 지워진 글에 쓰지 않는다
+	 * (sp-docs/requirements/board.md §9.2·§9.3 의 +1 행, sp-docs/domain-model.md §4.5, 2026-12-14 {@code D-60}). 순차의
+	 * 없는·삭제된 글은 B-21 의 테스트가 그대로 보고(예: {@code PostControllerTest} 의
+	 * {@code 삭제된_글은_404_이고_판정_행이_없다}), 판정의 문장 차례와 격리 선언은 {@code ViewCountJudgeTest} 가 본다.
+	 *
+	 * <h2>무엇을 고쳤나</h2>
+	 *
+	 * <p>상세 조회는 404 판정·조회수 판정·응답의 읽기를 트랜잭션을 나눠 차례로 끝내고, 404 판정은 잠그지 않는 읽기다. 판정의
+	 * +1 에 글 조건이 없어 404 판정 뒤 판정이 세기 전에 그 글이 지워지면 판정이 지워진 글에 썼다 — 응답은 그때도 404
+	 * {@code P001} 이었다(응답의 읽기가 그 삭제를 본다). 고친 모양은 +1 의 {@code deleted = false} 조건이고, 0 행이면 판정이
+	 * {@code P001} 을 던져 판정 트랜잭션을 되돌린다 ({@code ViewCountJudge}, {@code PostRepository.increaseViewCount}). 고친
+	 * 코드에서 +1 이 H2 에 낸 문장은 {@code update post p1_0 set view_count=(p1_0.view_count+1) where p1_0.id=? and
+	 * p1_0.deleted=false} 다 (B-43 실측).
+	 *
+	 * <h2>고치기 전의 코드에서 잰 값</h2>
+	 *
+	 * <p>완료 기준 「고치기 전에 아래 검증표 ①~③ 이 지금 코드에서 단언의 실패로 빨간 것을 보았다」 의 기록이다 — sp-board
+	 * {@code b43792c} 의 main 코드에 이 클래스를 넣어 전체 스위트를 돌렸고, 950 중 ①·②·③ 이 단언의 실패로 빨갛고 나머지는
+	 * 녹색이었다 (B-43 실측). 셋 다 응답(404 {@code P001})과 삭제의 커밋은 단언을 지났고 판정 행의 단언이 빨갰다.
+	 * <ul>
+	 * <li>① — 그 글에 조회자의 판정 행이 생겼다(기준 시각은 판정 시각)
+	 * <li>② — 그 판정 행의 기준 시각이 25시간 전에서 판정 시각으로 옮겨졌다. 판정 행의 문장 단언은 녹색이었다 — 창이 지난
+	 * 행의 길이었다
+	 * <li>③ — ① 과 같다. 가드는 녹색이었다 — 판정의 +1 이 끼운 삭제의 커밋을 기다린 뒤 썼다
+	 * <li>④ — 녹색
+	 * </ul>
+	 *
+	 * <h2>고친 뒤의 변이 — 어느 단언이 무엇을 잡나</h2>
+	 *
+	 * <p>sp-docs/plan/phase2-board.md B-43 의 변이표를 사본에 하나씩 넣고 전체 스위트를 돌린 결과다 (B-43 실측 — 빨갛고
+	 * 녹색인 칸이 표와 모두 같았다). 잡은 테스트만 적는다.
+	 * <ul>
+	 * <li>+1 의 0 행을 무시하고 커밋한다 — ①~③ 의 판정 행 단언(①·③ 은 판정 행이 남았고 ② 는 기준 시각이 옮겨졌다)
+	 * <li>INSERT 뒤의 +1 만 고친다(기준 시각을 옮긴 자리는 조건 없는 +1 이고 0 행을 보지 않는다) — ② 의 판정 행 단언
+	 * <li>조건부 UPDATE 에 글 조건을 {@code IN} 부분질의로 더 싣는다 — ④ 둘(그 문장에 {@code from post p1_0} 의 부분질의가
+	 * 있다)
+	 * <li>+1 에 조건을 두지 않고 판정의 첫머리에서 잠그지 않는 읽기로 글을 본다 — ①~③ 의 판정 행 단언과
+	 * {@code ViewCountJudgeTest} 의 여섯
+	 * <li>+1 에 조건을 두지 않고 +1 뒤에 잠그지 않는 읽기로 글을 다시 보아 지워졌으면 던진다 — 이 클래스는 녹색이고
+	 * {@code ViewCountJudgeTest} 의 넷
+	 * <li>+1 에 조건을 두지 않고 판정의 첫머리에서 글을 잠금 읽기로 본다 — ①~③ 의 가드(끼운 삭제가 판정의 잠금에 막혀 커밋하지
+	 * 못했다), {@code ViewCountJudgeTest} 의 여섯, 동시 조회·끼워넣기·UNIQUE 충돌의 여섯
+	 * <li>첫 조회의 +1 을 INSERT 앞으로 옮긴다(글 조건과 0 행의 되돌림은 그대로) — 이 클래스는 녹색이고
+	 * {@code ViewCountJudgeTest} 의 넷과 {@link 조회수_증가의_모양과_동시성} 의 같은 키의 동시 첫 조회
+	 * </ul>
+	 * 표 밖으로 더 넣은 것 — 기준 시각을 옮긴 자리만 0 행을 무시하면 ② 가, INSERT 뒤만 0 행을 무시하면 ①·③ 이, 0 행에서
+	 * {@code P001} 이 아닌 예외를 던지면 ①~③ 의 응답 단언이 빨갰다. 0 행이면 되돌림만 표시하고 응답의 읽기가 {@code P001}
+	 * 을 내는 판정은 전체 스위트가 녹색이었다 — D-60 이 같은 응답과 끝 상태를 잰 다른 수단이고, 이 클래스가 못박는 것은
+	 * 수단이 아니라 응답과 끝 상태다.
+	 *
+	 * <h2>②·④ 가 필요한 까닭</h2>
+	 *
+	 * <p>+1 을 부르는 자리 — 기준 시각을 옮긴 뒤와 INSERT 뒤 — 를 따로 본다. INSERT 뒤의 +1 만 고친 판정은 ①·③ 을 지나고
+	 * ② 에서 빨갛다. 판정 행의 조건부 UPDATE 에 글 조건을 {@code IN} 부분질의로 더 실은 판정은 ①~③ 을 지난다 — H2 에서는
+	 * 응답과 끝 상태가 같고, MySQL 에서는 그 부분질의가 글 행에 공유 락을 걸 수 있다 (sp-docs/domain-model.md §4.5). 그
+	 * 판정은 ④ 가 본다.
+	 *
+	 * <h2>끼워넣기 — 상세 조회의 스레드의 {@code update post} 직전</h2>
+	 *
+	 * <p>{@link StatementRecorder} 가 {@code update post} 를 보면 그 스레드에서 훅을 돌린다. 상세 조회의 스레드에서 그 문장은
+	 * 판정의 +1 이다 — 판정 행의 문장은 {@code update post_view} 다 ({@link 조회수_증가의_모양과_동시성} 의 B-21 문단). 그
+	 * 자리는 판정 행을 쓰거나 기준 시각을 옮긴 뒤이고 아직 글에 쓰지 않은 자리라, 같은 테스트를 고친 판정과 고치기 전의
+	 * 판정에 그대로 돌린다. 끼우는 글 삭제는 실제 경로({@code PostService.delete})를 다른 스레드에서 돌린다 — B-40 의
+	 * 끼워넣기({@link 수정_삭제의_조건부_쓰기})와 같은 모양이다. 끼운 삭제도 {@code update post} 를 내므로 상세 조회의
+	 * 스레드에서만 끼운다. ①·② 는 끼운 삭제를 커밋까지 돌린다. ③ 은 끼운 삭제를 다른 스레드의 바깥 트랜잭션에서 쓰게
+	 * 하고 커밋을 {@link #커밋_지연_밀리초} 미룬다 — 판정의 +1 이 그 사이에 나가 그 행의 락을 기다린다. H2 의 잠금 대기
+	 * 한도(2000 ms) 안이다 — 한도의 출처는 B-40 의 같은 문단에 있다.
+	 *
+	 * <p>조회자는 로그인 계정이다 — 비로그인은 판정 키만 다르다 (sp-docs/requirements/board.md §9.1). 창이 지난 판정 행은
+	 * 판정을 거치지 않고 기준 시각을 지금보다 {@link #창이_지난_시간} 시간 앞으로 둔다.
+	 *
+	 * <p>픽스처 글의 {@code writerId} 는 1511~1519 를 쓴다. 2026-12-14 에 소스 전체에서 1510~1519 의 수를 쓰는 곳이 없는
+	 * 것을 확인하고 골랐다. 바깥 클래스의 {@code @AfterEach} 가 지우는 대역이 아니므로 여기서 지운다 — 판정 행을 먼저
+	 * 지운다({@code post_view.post_id} 에는 FK 가 없어 글을 지워도 판정 행이 남는다). 댓글을 두지 않는다.
+	 *
+	 * <h2>창이 지난 판정 행과 판정 행의 정리 작업 — 정리는 바깥 클래스가 대역으로 바꾼다</h2>
+	 *
+	 * <p>② 와 ④ 의 창이 지난 조회가 두는 판정 행은 실제 시계로 24시간보다 이른 행이라 판정 행의 정리 작업
+	 * ({@code PostViewCleanup})이 지우는 행이다. 정리는 컨텍스트가 뜬 직후와 주기마다 스케줄러 스레드에서 돌고, 같은 JVM 의
+	 * 테스트는 하나의 H2 DB 를 본다 (sp-docs/tech-stack.md §5.3). 정리가 그 행을 판정 전에 지우면 판정이 첫 조회의 길로 가
+	 * ②·④ 의 문장 단언이 빨갛고, ② 의 판정 뒤에 지우면 ② 의 끝 상태 단언이 빨갛다 — 정리가 거짓 녹색을 만들지는 않는다.
+	 * 대역이 없던 판에서 정리 주기를 줄여(환경변수 {@code VIEW_COUNT_CLEANUP_INTERVAL}) 이 클래스만 돌리면 그렇게 빨갰다
+	 * (2026-12-14 B-43 리뷰·수정 실측).
+	 *
+	 * <p><b>시각을 골라 피하지 않는다.</b> 판정은 기준 시각이 판정 시각의 24시간 전 이하인 행을 창이 지난 것으로 보고, 정리는
+	 * 정리 시각의 24시간 전보다 이른 행을 지운다 — 둘 다 실제 시계를 초로 자른다. 창이 지났는데 정리가 남기는 기준 시각은
+	 * 판정과 정리의 비교가 만나는 경계이고, 픽스처를 둔 뒤 판정 전에 초가 바뀌면 그 시각도 정리가 지울 수 있는 시각이 된다.
+	 * 경계의 행은 검증표 ② 의 「24시간보다 이전」 도 아니다. {@code ViewCountJudgeTest} 처럼 판정 시각을 미래로 줄 수도 없다
+	 * — 상세 조회는 판정에 시각을 넘기지 않는다.
+	 *
+	 * <p><b>그래서 정리를 대역으로 바꾸고, 대역은 이 클래스가 아니라 바깥 클래스에 둔다</b>
+	 * ({@link PostServiceTest#postViewCleanup}). 이 클래스를 돌리면 바깥 클래스의 인스턴스도 바깥 클래스의 설정으로 주입받는다
+	 * — 대역을 이 클래스에만 두면 바깥 클래스의 컨텍스트가 따로 떠서 그 정리가 같은 H2 DB 의 그 행을 지운다. 그렇게 둔 판은 위
+	 * 실행에서 그대로 빨갰고 바깥 클래스에 둔 판은 녹색이었다 (2026-12-14 B-43 리뷰·수정 실측). 바깥 클래스에 두면 이 클래스는
+	 * 바깥 클래스와 같은 컨텍스트를 쓴다.
+	 *
+	 * <p>다른 테스트 클래스의 컨텍스트의 정리는 남는다 — 그 컨텍스트가 뜬 직후에 돌고 그 뒤로는 주기마다 돈다. 정리 주기를 줄여
+	 * 전체 스위트를 돌리면 그 정리가 ② 를 빨갛게 했다 (같은 실측). 기본 주기({@code view-count.cleanup-interval})에서는 먼저
+	 * 뜬 컨텍스트의 정리가 다음 주기 전에 이 클래스와 겹치지 않을 것으로 본다(추론 — 테스트 클래스는 한 JVM 에서 차례로 돌고,
+	 * 그 정리는 그 컨텍스트가 뜬 직후에 돈다).
+	 */
+	@Nested
+	@DisplayName("조회수 판정 — +1 은 지워지지 않은 글에만 쓰고 0행이면 판정을 되돌려 판정 중에 지워진 글에 쓰지 않는다")
+	@ContextConfiguration(classes = PostServiceTest.StatementRecorderConfig.class)
+	class 조회수_판정_중의_글_삭제 {
+
+		/** 이 클래스의 글을 모두 쓰는 계정. 끼우는 글 삭제도 이 계정이 한다. */
+		private static final long 작성자 = 1511L;
+
+		/** 상세를 보는 로그인 계정. 글을 쓰지 않는다. */
+		private static final long 조회자 = 1512L;
+
+		/** 끼운 일을 기다리는 한도. 넘으면 끼워넣기가 일어나지 않은 것이므로 터진다. */
+		private static final int 대기_한도_초 = 10;
+
+		/**
+		 * ③ 에서 끼운 삭제가 훅이 돌아간 뒤 커밋을 미루는 시간. 판정의 +1 이 그 사이에 나가 그 행의 락을 기다린다. H2 의
+		 * 잠금 대기 한도(2000 ms)보다 넉넉히 짧아야 기다리는 쪽이 시간 초과로 끝나지 않는다.
+		 */
+		private static final long 커밋_지연_밀리초 = 500;
+
+		/** 창이 지난 판정 행의 기준 시각을 지금보다 이만큼(시간) 앞으로 둔다 — 24시간보다 이전이다 (§9.2). */
+		private static final long 창이_지난_시간 = 25;
+
+		@Autowired
+		private PostService postService;
+
+		@Autowired
+		private PostRepository postRepository;
+
+		/** 창이 지난 판정 행의 판정 키를 상세 조회와 같은 곳에서 받는다. */
+		@Autowired
+		private ViewerKeyFactory viewerKeyFactory;
+
+		/** ③ 의 바깥 트랜잭션을 연다. */
+		@Autowired
+		private PlatformTransactionManager transactionManager;
+
+		@Autowired
+		private JdbcTemplate jdbcTemplate;
+
+		@Autowired
+		private StatementRecorder 발행된_문장;
+
+		@AfterEach
+		void 픽스처_정리() {
+			this.발행된_문장.비운다();
+			this.jdbcTemplate.update("DELETE FROM post_view WHERE post_id IN "
+					+ "(SELECT id FROM post WHERE writer_id BETWEEN 1511 AND 1519)");
+			this.jdbcTemplate.update("DELETE FROM post WHERE writer_id BETWEEN 1511 AND 1519");
+		}
+
+		// --- 창에 끼워 넣는 측정 ---
+
+		/**
+		 * 검증표 <b>①「첫 조회 — 판정의 {@code update post} 직전(INSERT 뒤)에 다른 스레드가 실제 삭제 경로로 그 글을
+		 * 지우고 커밋한다」 → 404 {@code P001}. 끼운 삭제가 커밋됐고 그 글은 {@code deleted} 다. 그 글의 판정 행이 없고
+		 * {@code view_count} 가 처음 그대로다</b>. 응답만으로는 가르지 못한다 — 고치기 전의 판정도 404 였다. 끝 상태는
+		 * {@link #판정이_지워진_글에_쓰지_않았다} 가 본다.
+		 */
+		@Test
+		@DisplayName("첫 조회의 판정 중 update post 직전에 그 글이 지워지면 404 P001 이고 판정 행도 조회수도 남지 않는다")
+		void 첫_조회의_판정_중에_지워진_글에는_쓰지_않는다() {
+			Post post = 글을_만든다();
+			끼운_삭제 삭제 = update_post_직전에_지운다(post.getId());
+
+			Throwable 거부 = catchThrowable(() -> 본다(post));
+
+			assertThat(삭제.끝났다)
+					.as("글 삭제가 판정의 update post 전에 커밋돼야 이 측정이 창을 본다. 상세 조회가 던진 것: %s", 거부)
+					.isTrue();
+			판정이_지워진_글에_쓰지_않았다(post, 거부, List.of());
+		}
+
+		/**
+		 * 검증표 <b>②「창이 지난 판정 행(기준 시각이 24시간보다 이전)의 조회 — 판정의 {@code update post} 직전(조건부 UPDATE
+		 * 뒤)에 ① 과 같은 삭제」 → 404 {@code P001}. 그 판정 행의 기준 시각과 {@code view_count} 가 처음 그대로다</b>.
+		 *
+		 * <p>판정이 창이 지난 행의 길로 갔는지 — 조건부 UPDATE 가 1 행이었는지 — 를 판정 행의 문장으로 함께 본다. 그 길이
+		 * 아니면 이 테스트는 ① 을 다시 보는 것이다.
+		 */
+		@Test
+		@DisplayName("창이 지난 조회의 판정 중 update post 직전에 그 글이 지워지면 404 P001 이고 기준 시각도 조회수도 처음 그대로다")
+		void 창이_지난_조회의_판정_중에_지워진_글에는_쓰지_않는다() {
+			Post post = 글을_만든다();
+			판정_행 처음_판정_행 = 창이_지난_판정_행을_둔다(post);
+			끼운_삭제 삭제 = update_post_직전에_지운다(post.getId());
+
+			Throwable 거부 = catchThrowable(() -> 본다(post));
+
+			assertThat(삭제.끝났다)
+					.as("글 삭제가 판정의 update post 전에 커밋돼야 이 측정이 창을 본다. 상세 조회가 던진 것: %s", 거부)
+					.isTrue();
+			assertThat(판정_행의_문장()).extracting(조회수_판정_중의_글_삭제::종류)
+					.as("판정이 창이 지난 행의 길로 갔다 — 조건부 UPDATE 가 1 행이면 존재 확인과 INSERT 가 없다")
+					.containsExactly("update post_view");
+			판정이_지워진_글에_쓰지_않았다(post, 거부, List.of(처음_판정_행));
+		}
+
+		/**
+		 * 검증표 <b>③「① 의 삭제가 쓰고 커밋하기 전에 판정의 {@code update post} 가 나간다 — 끼운 삭제를 다른 스레드의
+		 * 바깥 트랜잭션에 두고 H2 의 잠금 대기 한도(2000 ms) 안에서 커밋한다」 → 판정이 그 커밋을 기다린 뒤 404
+		 * {@code P001}. 끝 상태가 ① 과 같다</b>. 끼운 삭제의 커밋이 훅이 돌아간 뒤라는 것과 상세 조회가 그 커밋 뒤에
+		 * 끝났다는 것을 함께 본다 ({@link #끼운_삭제를_기다린_뒤다}) — 끝 상태만 보면 커밋이 +1 보다 먼저 된 실행도
+		 * 녹색이라 ③ 이 조용히 ① 이 된다 (B-40 의 ③ 과 같은 까닭).
+		 */
+		@Test
+		@DisplayName("끼운 글 삭제가 쓰고 커밋하기 전에 판정의 update post 가 나가면 그 커밋을 기다린 뒤 404 P001 이고 판정 행도 조회수도 남지 않는다")
+		void 커밋_전의_삭제를_기다린_판정도_지워진_글에_쓰지_않는다() {
+			Post post = 글을_만든다();
+			미룬_삭제 삭제 = update_post_직전에_지우고_커밋을_미룬다(post.getId());
+
+			Throwable 거부 = catchThrowable(() -> 본다(post));
+			long 상세_조회가_끝난_시각 = System.nanoTime();
+
+			끼운_삭제를_기다린_뒤다(삭제, 상세_조회가_끝난_시각, 거부);
+			판정이_지워진_글에_쓰지_않았다(post, 거부, List.of());
+		}
+
+		// --- 판정 행의 문장 ---
+
+		/**
+		 * 검증표 <b>④「정상 판정 — 첫 조회와 창이 지난 조회 — 이 낸 판정 행의 문장」 → 첫 조회는 {@code update post_view}·
+		 * {@code select … from post_view}·{@code insert into post_view} 가, 창이 지난 조회는 {@code update post_view} 가
+		 * 모였다. 그 문장들에 {@code post} 를 읽는 부분질의가 없다</b> (sp-docs/domain-model.md §4.5 — 판정 행의 문장에는
+		 * 글 조건을 싣지 않는다).
+		 *
+		 * <p>모은 문장의 종류를 먼저 본다 — 수집기가 꽂히지 않았으면 빈 목록이라 그 단언이 빨갛다. 부분질의는 {@code from}·
+		 * {@code join} 뒤의 테이블 이름으로 본다 — {@code post_view} 는 {@code post} 가 아니다.
+		 */
+		@ParameterizedTest(name = "{0}")
+		@ValueSource(strings = {"첫 조회", "창이 지난 조회"})
+		@DisplayName("정상 판정의 판정 행 문장에는 post 를 읽는 부분질의가 없다")
+		void 판정_행의_문장은_글을_읽지_않는다(String 조회) {
+			Post post = 글을_만든다();
+			List<String> 기대 = switch (조회) {
+				case "첫 조회" -> List.of("update post_view", "select from post_view", "insert into post_view");
+				case "창이 지난 조회" -> {
+					창이_지난_판정_행을_둔다(post);
+					yield List.of("update post_view");
+				}
+				default -> throw new IllegalArgumentException(조회);
+			};
+			this.발행된_문장.비운다();
+
+			본다(post);
+
+			List<String> 문장들 = 판정_행의_문장();
+			assertThat(문장들).extracting(조회수_판정_중의_글_삭제::종류)
+					.as("정상 판정의 판정 행 문장이 모였다 — 수집기가 꽂히지 않았으면 빈 목록이다")
+					.containsExactlyElementsOf(기대);
+			assertThat(문장들).allSatisfy(문장 -> assertThat(문장)
+					.as("판정 행의 문장에 글 조건을 싣지 않는다 — post 를 읽는 부분질의가 없다 (sp-docs/domain-model.md §4.5)")
+					.doesNotContainPattern("\\b(from|join) post\\b"));
+		}
+
+		// --- 끝 상태 ---
+
+		/**
+		 * ①·②·③ 의 끝 상태 — 404 {@code P001}, 끼운 삭제가 커밋되어 그 글은 지워졌고, 판정 행과 {@code view_count} 가
+		 * 처음 그대로다. 응답은 고치기 전의 판정도 같다 — 가르는 것은 판정 행과 {@code view_count} 다.
+		 */
+		private void 판정이_지워진_글에_쓰지_않았다(Post post, Throwable 거부, List<판정_행> 처음_판정_행) {
+			assertThat(거부)
+					.as("판정 중에 지워진 글의 상세 조회는 404 P001 이다 (sp-docs/requirements/board.md §9.2)")
+					.isInstanceOf(BusinessException.class)
+					.extracting(e -> ((BusinessException) e).getErrorCode())
+					.isEqualTo(ErrorCode.POST_NOT_FOUND);
+			assertThat(지워졌다(post.getId())).as("끼운 삭제가 커밋됐다").isTrue();
+			assertThat(판정_행들(post.getId()))
+					.as("판정 중에 지워진 글에 판정 행을 새로 남기지도 기준 시각을 옮기지도 않는다 "
+							+ "(sp-docs/requirements/board.md §9.2)")
+					.containsExactlyElementsOf(처음_판정_행);
+			assertThat(커밋된_조회수(post.getId()))
+					.as("판정 중에 지워진 글의 view_count 가 오르지 않는다 (sp-docs/requirements/board.md §9.3 의 +1 행)")
+					.isZero();
+		}
+
+		/**
+		 * ③ 의 가드. 끼운 삭제가 쓰고 커밋까지 끝났고, 그 커밋을 훅이 돌아간 뒤 — 이 스레드가 판정의 {@code update post}
+		 * 를 보낸 뒤 — 에 시작했으며, 상세 조회는 그 커밋이 시작된 뒤에 끝났다. 마지막 단언은 판정의 +1 이 끼운 삭제가
+		 * 쥔 행의 락을 기다렸다는 것이다 — 락이 없으면 상세 조회는 끼운 삭제가 커밋을 시작하기
+		 * {@link #커밋_지연_밀리초} 전에 끝난다.
+		 */
+		private void 끼운_삭제를_기다린_뒤다(미룬_삭제 삭제, long 끝난_시각, Throwable 거부) {
+			assertThat(삭제.끝날_때까지_기다린다())
+					.as("끼운 삭제가 쓰고 커밋까지 끝나야 이 측정이 창을 본다. 상세 조회가 던진 것: %s", 거부)
+					.isNull();
+			assertThat(삭제.커밋을_시작한_시각.get() - 삭제.훅이_돌아간_시각.get())
+					.as("끼운 삭제의 커밋은 훅이 돌아간 뒤 — 이 스레드가 판정의 update post 를 보낸 뒤 — 에 시작했다")
+					.isPositive();
+			assertThat(끝난_시각 - 삭제.커밋을_시작한_시각.get())
+					.as("상세 조회는 끼운 삭제가 커밋을 시작한 뒤에 끝났다 — 판정의 +1 이 그 커밋을 기다렸다")
+					.isPositive();
+		}
+
+		// --- 끼워넣기 도구 ---
+
+		/**
+		 * ①·② 의 끼워넣기. 모은 문장을 비우고, 이 스레드가 {@code update post} — 판정의 +1 — 를 내기 직전에 그 글의
+		 * 삭제를 실제 경로로 다른 스레드에서 커밋까지 돌린다. 끼운 삭제도 {@code update post} 를 내므로 훅이 그 스레드에서도
+		 * 불린다 — 이 스레드에서만 끼운다. 끝나지 않거나 실패하면 훅이 {@link IllegalStateException} 을 던지고 상세 조회가
+		 * 그것으로 끝난다.
+		 */
+		private 끼운_삭제 update_post_직전에_지운다(Long postId) {
+			Thread 이_스레드 = Thread.currentThread();
+			끼운_삭제 기록 = new 끼운_삭제();
+			this.발행된_문장.비운다();
+			this.발행된_문장.훅을_건다(sql -> sql.startsWith("update post "), () -> {
+				if (Thread.currentThread() == 이_스레드) {
+					다른_스레드에서_커밋까지_돌린다(() -> this.postService.delete(postId, user(작성자)));
+					기록.끝났다.set(true);
+				}
+			});
+			return 기록;
+		}
+
+		/**
+		 * ③ 의 끼워넣기. 모은 문장을 비우고, 이 스레드가 {@code update post} 를 내기 직전에 다른 스레드의 바깥
+		 * 트랜잭션에서 그 글의 삭제를 실제 경로로 돌려 쓰게 하고 커밋은 미룬다. {@code PostService.delete} 는
+		 * {@code @Transactional} 이라 그 바깥 트랜잭션에 참여하고, 바깥 트랜잭션이 끝날 때 커밋된다. 삭제의 쓰기는 벌크
+		 * 문장이라 그 안에서 이미 나갔다.
+		 *
+		 * <p>훅은 그 쓰기를 기다렸다 돌아가고, 다른 스레드는 훅이 돌아간 뒤 {@link #커밋_지연_밀리초} 를 쉬고 커밋한다 —
+		 * 판정의 +1 은 그 사이에 나가 끼운 삭제가 쥔 행의 락을 기다린다. 이 스레드에서만 끼운다 — 위 도구와 같은 까닭이다.
+		 */
+		private 미룬_삭제 update_post_직전에_지우고_커밋을_미룬다(Long postId) {
+			Thread 이_스레드 = Thread.currentThread();
+			TransactionTemplate 바깥_트랜잭션 = new TransactionTemplate(this.transactionManager);
+			미룬_삭제 기록 = new 미룬_삭제();
+			this.발행된_문장.비운다();
+			this.발행된_문장.훅을_건다(sql -> sql.startsWith("update post "), () -> {
+				if (Thread.currentThread() != 이_스레드) {
+					return;
+				}
+				CountDownLatch 썼다 = new CountDownLatch(1);
+				CountDownLatch 훅이_돌아간다 = new CountDownLatch(1);
+				기록.결과 = 기록.다른_스레드.submit(() -> 바깥_트랜잭션.executeWithoutResult(status -> {
+					this.postService.delete(postId, user(작성자));
+					썼다.countDown();
+					기다린다(훅이_돌아간다, "훅이 돌아가지 않았다 — 끼운 삭제의 커밋을 판정의 +1 뒤로 미룰 수 없다");
+					쉰다(커밋_지연_밀리초);
+					기록.커밋을_시작한_시각.set(System.nanoTime());
+				}));
+				기다린다(썼다, "끼운 삭제가 쓰지 않았다 — 이 측정은 커밋을 기다리는 판정을 볼 수 없다");
+				기록.훅이_돌아간_시각.set(System.nanoTime());
+				훅이_돌아간다.countDown();
+			});
+			return 기록;
+		}
+
+		/**
+		 * 글 삭제를 다른 스레드에서 돌리고 커밋까지 기다린다. <b>다른 스레드여야 한다</b> — 부르는 스레드에는 판정의
+		 * 트랜잭션이 묶여 있어 같은 스레드의 호출은 그 트랜잭션에 참여한다. 끝나지 않거나 실패하면
+		 * {@link IllegalStateException} 으로 터진다.
+		 */
+		private void 다른_스레드에서_커밋까지_돌린다(Runnable 끼울_쓰기) {
+			ExecutorService 다른_스레드 = Executors.newSingleThreadExecutor();
+			try {
+				다른_스레드.submit(끼울_쓰기).get(대기_한도_초, TimeUnit.SECONDS);
+			}
+			catch (InterruptedException | ExecutionException | TimeoutException ex) {
+				throw new IllegalStateException("끼운 글 삭제가 커밋되지 않았다 — 이 측정은 창을 볼 수 없다", ex);
+			}
+			finally {
+				다른_스레드.shutdownNow();
+			}
+		}
+
+		private void 기다린다(CountDownLatch 신호, String 실패하면) {
+			try {
+				if (!신호.await(대기_한도_초, TimeUnit.SECONDS)) {
+					throw new IllegalStateException(실패하면);
+				}
+			}
+			catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException(실패하면, ex);
+			}
+		}
+
+		private void 쉰다(long 밀리초) {
+			try {
+				Thread.sleep(밀리초);
+			}
+			catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException("끼운 삭제의 커밋을 미루는 동안 끊겼다", ex);
+			}
+		}
+
+		/** ①·② 의 끼운 삭제. 훅이 커밋까지 돌렸는지다. */
+		private static final class 끼운_삭제 {
+
+			private final AtomicBoolean 끝났다 = new AtomicBoolean();
+
+		}
+
+		/**
+		 * ③ 의 끼운 삭제. 시각은 {@link System#nanoTime()} 이고 0 이면 그 자리에 닿지 않았다. 다른 스레드는 훅이 돌 때
+		 * 끼운 일을 넘겨받고, {@link #끝날_때까지_기다린다()} 가 닫는다.
+		 */
+		private static final class 미룬_삭제 {
+
+			private final ExecutorService 다른_스레드 = Executors.newSingleThreadExecutor();
+
+			private final AtomicLong 훅이_돌아간_시각 = new AtomicLong();
+
+			private final AtomicLong 커밋을_시작한_시각 = new AtomicLong();
+
+			private volatile Future<?> 결과;
+
+			/** 끼운 삭제가 끝나기를 기다린다. 커밋까지 끝났으면 {@code null}, 아니면 그 까닭이다. */
+			Throwable 끝날_때까지_기다린다() {
+				try {
+					if (this.결과 == null) {
+						return new IllegalStateException("훅이 돌지 않았다 — 이 스레드가 update post 를 내지 않았다");
+					}
+					this.결과.get(대기_한도_초 * 3L, TimeUnit.SECONDS);
+					return null;
+				}
+				catch (ExecutionException ex) {
+					return ex.getCause();
+				}
+				catch (InterruptedException | TimeoutException ex) {
+					return ex;
+				}
+				finally {
+					this.다른_스레드.shutdownNow();
+				}
+			}
+
+		}
+
+		// --- 픽스처 ---
+
+		private void 본다(Post post) {
+			this.postService.getDetail(post.getId(), user(조회자), REMOTE_ADDR);
+		}
+
+		/** {@code FREE} 의 글. 집계는 모두 0 이다. */
+		private Post 글을_만든다() {
+			return this.postRepository.saveAndFlush(Post.builder()
+					.writerId(작성자)
+					.writerNickname("글작성자")
+					.title("판정 대상")
+					.content("본문")
+					.build());
+		}
+
+		/**
+		 * 조회자의 판정 행을 판정을 거치지 않고 둔다 — 기준 시각은 지금보다 {@link #창이_지난_시간} 시간 앞이고 초로 자른다.
+		 * 판정 키는 상세 조회가 쓰는 {@link ViewerKeyFactory} 에서 받는다. 영향 행이 1 이 아니면 그 자리에서 터진다.
+		 */
+		private 판정_행 창이_지난_판정_행을_둔다(Post post) {
+			판정_행 행 = new 판정_행(this.viewerKeyFactory.keyOf(user(조회자), REMOTE_ADDR),
+					LocalDateTime.now().minusHours(창이_지난_시간).truncatedTo(ChronoUnit.SECONDS));
+			int inserted = this.jdbcTemplate.update(
+					"INSERT INTO post_view (post_id, viewer_key, viewed_at) VALUES (?, ?, ?)",
+					post.getId(), 행.판정_키(), 행.기준_시각());
+			if (inserted != 1) {
+				throw new IllegalStateException("판정 행 픽스처가 1 행이 아니다: " + inserted);
+			}
+			return 행;
+		}
+
+		/** 모은 문장 중 판정 행의 문장 — {@code post_view} 를 쓰거나 읽는 문장. 수집된 순서 그대로다. */
+		private List<String> 판정_행의_문장() {
+			return this.발행된_문장.발행된_모든_문장().stream()
+					.filter(sql -> sql.startsWith("update post_view ") || sql.startsWith("insert into post_view ")
+							|| (sql.startsWith("select ") && sql.contains(" from post_view ")))
+					.toList();
+		}
+
+		/** 판정 행의 문장의 머리. {@link #판정_행의_문장()} 이 거른 문장만 받는다. */
+		private static String 종류(String 판정_행의_문장) {
+			if (판정_행의_문장.startsWith("update post_view ")) {
+				return "update post_view";
+			}
+			if (판정_행의_문장.startsWith("insert into post_view ")) {
+				return "insert into post_view";
+			}
+			return "select from post_view";
+		}
+
+		/** JPA 를 거치지 않고 커밋된 판정 행을 읽는다. 넣은 차례({@code id})다. */
+		private List<판정_행> 판정_행들(Long postId) {
+			return this.jdbcTemplate.query(
+					"SELECT viewer_key, viewed_at FROM post_view WHERE post_id = ? ORDER BY id",
+					(행, 번호) -> new 판정_행(행.getString("viewer_key"), 행.getObject("viewed_at", LocalDateTime.class)),
+					postId);
+		}
+
+		/** JPA 를 거치지 않고 커밋된 값을 읽는다. 다른 스레드가 커밋한 것을 봐야 한다. */
+		private long 커밋된_조회수(Long postId) {
+			Long count = this.jdbcTemplate.queryForObject(
+					"SELECT view_count FROM post WHERE id = ?", Long.class, postId);
+			return count == null ? 0 : count;
+		}
+
+		private boolean 지워졌다(Long postId) {
+			return Boolean.TRUE.equals(this.jdbcTemplate.queryForObject(
+					"SELECT deleted FROM post WHERE id = ?", Boolean.class, postId));
+		}
+
+		/** 커밋된 판정 행 중 이 클래스가 보는 것. */
+		private record 판정_행(String 판정_키, LocalDateTime 기준_시각) {
+		}
+
+	}
+
+	/**
 	 * 발행된 SQL 을 모으고, 지정한 문장이 <b>발행되기 직전에</b> 훅을 돌린다. Hibernate 의
 	 * {@code StatementInspector} 라 문장이 JDBC 로 넘어가기 전에 불린다.
 	 *
@@ -2975,7 +3501,9 @@ class PostServiceTest {
 	 * 를 낸다 — 테스트가 낸 문장이 아니다. 정리를 수집 창 안에서 스케줄러 스레드로 돌린 프로브에서
 	 * {@code LikeServiceTest} 의 수집기가 그 문장을 모았고 첫 문장 단언이 빨갰다 (2026-11-17 B-21
 	 * 실측). 테스트가 띄운 스레드의 문장은 그대로 모은다 — 동시 조회의 훅이 그 스레드에서 돈다. 스케줄러
-	 * 스레드는 이름의 접두어로 가르고, 접두어는 컨텍스트의 스케줄러에서 받는다.
+	 * 스레드는 이름의 접두어로 가르고, 접두어는 컨텍스트의 스케줄러에서 받는다. 2026-12-14 B-43 부터 이 수집기를
+	 * 꽂는 컨텍스트는 그 작업을 대역으로 바꾸므로({@link PostServiceTest#postViewCleanup}) 그 문장이 나지 않는다 — 대역을
+	 * 거두면 다시 나므로 거르기를 그대로 둔다.
 	 */
 	static class StatementRecorder implements StatementInspector {
 
