@@ -22,8 +22,8 @@ import org.springframework.web.method.support.ModelAndViewContainer;
  * <tr><td>유효한 토큰</td><td>그 계정과 역할</td><td>-</td></tr>
  * <tr><td>서명 불일치·만료·JWT 아님 등 검증에 실패한 토큰</td><td>401 (코드는
  * sp-docs/api-contract.md §8.5 의 경계)</td><td>필터 체인 — 이 리졸버에 닿지 않는다</td></tr>
- * <tr><td>{@code sub} 누락·숫자 아님, {@code role} 누락·열거 밖</td><td>401 {@code A002}</td>
- * <td>이 리졸버 — {@link CurrentMemberArgumentResolver#loginMember}</td></tr>
+ * <tr><td>{@code iss} 가 계약값이 아니거나 없음, {@code sub} 누락·숫자 아님, {@code role} 누락·열거 밖</td>
+ * <td>401 {@code A002}</td><td>이 리졸버 — {@link CurrentMemberArgumentResolver#loginMember}</td></tr>
  * </table>
  *
  * <p><b>검사에 실패한 토큰을 {@code null} 로 낮추지 않는다.</b> 낮추면 계약 밖 토큰이 익명으로

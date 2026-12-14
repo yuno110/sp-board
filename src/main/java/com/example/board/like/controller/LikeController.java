@@ -21,7 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <p>경로의 인가는 {@code SecurityConfig} 가 선언한다 (B-16) — 둘 다 인증이다. <b>두 핸들러가
  * {@code @CurrentMember} 를 받는다.</b> board 의 claim 계약 검사는 그 리졸버에서 집행되므로
- * {@code .authenticated()} 만 걸린 핸들러에서는 {@code sub}·{@code role} 이 계약 밖인 토큰이
+ * {@code .authenticated()} 만 걸린 핸들러에서는 {@code iss}·{@code sub}·{@code role} 이 계약 밖인 토큰이
  * 통과한다 (sp-docs/tech-stack.md §2.1). 그 토큰은 여기서 401 {@code A002} 다.
  *
  * <p>{@code @Transactional} 을 컨트롤러에 붙이지 않는다 (sp-docs/conventions.md §5).

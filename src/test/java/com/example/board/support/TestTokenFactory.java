@@ -122,6 +122,18 @@ public final class TestTokenFactory {
 	}
 
 	/**
+	 * {@code iss} 만 고른 토큰 — 그 밖의 claim 은 계약대로다 (§6). 주어진 문자열을 다듬지 않고 그대로 싣고,
+	 * {@code null} 이면 {@code iss} 를 싣지 않는다.
+	 *
+	 * <p>서명은 맞으므로 인증 단계를 통과한다 — board 의 디코더는 {@code iss} 를 보지 않는다. 그 값을 보는
+	 * 자리는 {@code CurrentMemberArgumentResolver} 다 (sp-docs/tech-stack.md §2.1 의 집행 지점 표).
+	 */
+	public static String tokenIssuedBy(String issuer, long accountId, String role) {
+		Instant issuedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+		return sign(issuer, String.valueOf(accountId), role, issuedAt, issuedAt.plus(ACCESS_TOKEN_VALIDITY));
+	}
+
+	/**
 	 * payload 의 {@code sub} 를 바꿔 서명과 어긋나게 만든 토큰.
 	 *
 	 * <p><b>조립한 값이다.</b> 서명을 깨뜨리는 것이 목적이므로 발급 경로로는 만들 수 없다
@@ -142,9 +154,16 @@ public final class TestTokenFactory {
 	}
 
 	private static String sign(String subject, String role, Instant issuedAt, Instant expiresAt) {
-		JwtClaimsSet.Builder claims = JwtClaimsSet.builder()
-				.issuer(CONTRACT_ISSUER)
-				.issuedAt(issuedAt)
+		return sign(CONTRACT_ISSUER, subject, role, issuedAt, expiresAt);
+	}
+
+	private static String sign(String issuer, String subject, String role, Instant issuedAt, Instant expiresAt) {
+		JwtClaimsSet.Builder claims = JwtClaimsSet.builder();
+		// null 이면 그 claim 을 싣지 않는다 — 빌더는 null 값을 받지 않는다
+		if (issuer != null) {
+			claims.issuer(issuer);
+		}
+		claims.issuedAt(issuedAt)
 				.expiresAt(expiresAt);
 		if (subject != null) {
 			claims.subject(subject);

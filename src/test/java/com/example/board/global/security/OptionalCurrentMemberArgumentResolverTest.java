@@ -39,7 +39,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 /**
- * 선택적 리졸버 — sp-docs/plan/phase2-board.md B-16 검증표의 「선택적 리졸버」 줄들이다.
+ * 선택적 리졸버 — sp-docs/plan/phase2-board.md B-16 검증표의 「선택적 리졸버」 줄들이다. {@code iss} 가
+ * 계약값이 아닌 토큰은 같은 계획의 B-42 가 더했다.
  * 규칙의 정본은 sp-docs/api-contract.md §4.8, sp-docs/requirements/board.md §9.1,
  * sp-docs/tech-stack.md §2.1 의 2026-11-11 {@code D-18} 블록인용이다.
  *
@@ -196,14 +197,31 @@ class OptionalCurrentMemberArgumentResolverTest {
 		}
 	}
 
-	/** 검증표의 {@code sub} 누락·숫자 아님, {@code role} 누락·열거 밖. 공백 {@code role} 은 누락과 같은 판정이다. */
+	/**
+	 * 검증표의 {@code sub} 누락·숫자 아님, {@code role} 누락·열거 밖. 공백 {@code role} 은 누락과 같은 판정이다.
+	 *
+	 * <p>{@code iss} 가 계약값이 아니거나 없는 토큰은 sp-docs/plan/phase2-board.md 의 B-42 가 더했다 —
+	 * {@code JwtAuthenticationTest} 가 {@code @CurrentMember} 경로로 보내는 토큰들이고, 그 줄들이 토큰마다 잡는 판정을
+	 * 적는다. 여기서는 판정을 {@code @CurrentMember} 의 {@code resolveArgument} 에만 둔 구현과 선택적 해석이 그 거부를
+	 * {@code null} 로 낮춘 구현을 잡는다 — 상세 조회는 sp-docs/requirements/board.md §9.1 이 그 토큰을 401
+	 * {@code A002} 로 약속한 자리다.
+	 */
 	static Stream<Arguments> contractViolations() {
 		return Stream.of(
 				Arguments.of("sub 누락", TestTokenFactory.tokenWithoutSubject("USER")),
 				Arguments.of("sub 가 숫자 아님", TestTokenFactory.tokenWithSubject("not-a-number", "USER")),
 				Arguments.of("role 누락", TestTokenFactory.tokenWithoutRole(ACCOUNT_ID)),
 				Arguments.of("role 공백", TestTokenFactory.tokenWithBlankRole(ACCOUNT_ID)),
-				Arguments.of("role 이 열거 밖", TestTokenFactory.accessToken(ACCOUNT_ID, "BOGUS")));
+				Arguments.of("role 이 열거 밖", TestTokenFactory.accessToken(ACCOUNT_ID, "BOGUS")),
+				Arguments.of("iss 가 다른 값",
+						TestTokenFactory.tokenIssuedBy("other-issuer", ACCOUNT_ID, "USER")),
+				Arguments.of("iss 없음", TestTokenFactory.tokenIssuedBy(null, ACCOUNT_ID, "USER")),
+				Arguments.of("iss 가 대소문자만 다름",
+						TestTokenFactory.tokenIssuedBy("AUTH-SERVICE", ACCOUNT_ID, "USER")),
+				Arguments.of("iss 끝 공백",
+						TestTokenFactory.tokenIssuedBy("auth-service ", ACCOUNT_ID, "USER")),
+				Arguments.of("iss 가 URL 꼴",
+						TestTokenFactory.tokenIssuedBy("https://auth-service", ACCOUNT_ID, "USER")));
 	}
 
 }

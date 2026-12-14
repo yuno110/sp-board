@@ -52,7 +52,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 /**
  * sp-docs/plan/phase1.md §6 B-04 의 "검증" 표를 테스트로 옮긴 것이다. CORS 처리가 거부한 요청의
  * 응답은 sp-docs/plan/phase2-board.md 의 B-33 이, 401 의 {@code WWW-Authenticate} 와 CORS 의 노출 헤더는
- * 같은 계획의 B-41 이 더했다.
+ * 같은 계획의 B-41 이, {@code iss} 가 계약값이 아닌 토큰의 응답은 같은 계획의 B-42 가 더했다.
  *
  * <p>업무 경로의 정본은 sp-docs/api-contract.md §4, 인프라 경로는 sp-docs/security.md §5.1.1,
  * 인증 실패 코드의 경계는 sp-docs/api-contract.md §8.5 다.
@@ -317,7 +317,7 @@ class JwtAuthenticationTest {
 
 	/**
 	 * <b>기대값을 리터럴로 적는다.</b> 구현의 상수를 기대값 자리에 쓰면 그 상수를 자기 자신과
-	 * 견주는 것이 되어 어떤 값이어도 통과한다. 발급은 auth 하나이고 검증은 member·board 둘이므로
+	 * 견주는 것이 되어 어떤 값이어도 통과한다. board 가 검증하는 토큰은 auth 가 발급하므로
 	 * (sp-docs/api-contract.md §6) 이 값이 어긋나면 auth 가 발급한 토큰의 권한이 사라진다.
 	 */
 	@Test
@@ -400,12 +400,12 @@ class JwtAuthenticationTest {
 	 * 서명은 맞지만 Claim 계약(sp-docs/api-contract.md §6)을 어긴 토큰도 {@code A002} 다
 	 * (§8.5 "그 밖의 claim 검증 실패").
 	 *
-	 * <p><b>board 에는 Claim 계약 검증기가 없다</b> — 계획의 B-04 검증표가 {@code iss}·
-	 * {@code sub} 계약 위반을 요구하지 않고, 공개키가 auth 것 하나이므로 서명이 맞으면서 계약을
-	 * 어긴 토큰은 통상 존재하지 않는다. 그래서 그 상황을 드러내는 지점은
-	 * {@code CurrentMemberArgumentResolver} 의 두 가드뿐이고, <b>이 두 테스트가 그 가드를
-	 * 받친다</b> — 가드를 지우면 비숫자 {@code sub} 는 500 이 되고 빠진 {@code role} 은
-	 * {@code LoginMember.role = null} 로 조용히 통과한다.
+	 * <p><b>board 의 디코더에는 Claim 계약 검증기가 없다</b> — board 의 집행 지점은 인자 해석이다
+	 * (sp-docs/tech-stack.md §2.1 의 집행 지점 표). 공개키가 auth 것 하나이므로 서명이 맞으면서 계약을
+	 * 어긴 토큰은 통상 존재하지 않고, 그 상황을 드러내는 지점은 {@code CurrentMemberArgumentResolver} 의
+	 * claim 가드다. <b>이 두 테스트가 그 가운데 {@code sub}·{@code role} 의 가드를 받친다</b> — 가드를
+	 * 지우면 비숫자 {@code sub} 는 500 이 되고 빠진 {@code role} 은 {@code LoginMember.role = null} 로
+	 * 조용히 통과한다. {@code iss} 의 가드는 {@link #iss_가_계약값이_아닌_토큰은_인자_해석이_거부한다} 가 받친다.
 	 */
 	@Test
 	@DisplayName("sub 가 account.id 가 아닌 토큰은 401 A002 다")
@@ -463,6 +463,56 @@ class JwtAuthenticationTest {
 				.as("거부 사유가 응답에 드러나면 안 된다 (sp-docs/api-contract.md §6 §8.5)")
 				.isEqualTo(missing)
 				.isEqualTo(blank);
+	}
+
+	/**
+	 * 서명·만료·{@code sub}·{@code role} 은 맞고 {@code iss} 가 계약값이 아니거나 없는 토큰이다 —
+	 * sp-docs/plan/phase2-board.md 의 B-42 가 sp-docs/plan/phase2-auth-member.md 의 AU-37 검증표를 board 의 경로로
+	 * 읽은 줄이다. 디코더는 {@code iss} 를 보지 않아({@code JwtDecoderValidatorsTest}) 그 토큰이 필터를 지나고,
+	 * {@code @CurrentMember} 의 인자 해석이 401 {@code A002} 로 거부한다 (sp-docs/api-contract.md §6 의 {@code iss} 줄,
+	 * sp-docs/tech-stack.md §2.1 의 집행 지점 표). 그 401 은 챌린지 하나를 싣는다 (sp-docs/api-contract.md §8.5 의
+	 * 「{@code WWW-Authenticate}」).
+	 *
+	 * <p>거부한 자리를 해석된 예외로 함께 본다 — 디코더가 거부했다면 디스패치가 없어 비어 있다. 경우마다 잡는 구현은
+	 * {@link #계약_밖의_iss()} 가 적는다. 같은 토큰을 {@code @OptionalCurrentMember} 에 보낸 줄은
+	 * {@code OptionalCurrentMemberArgumentResolverTest} 에 있다.
+	 */
+	@ParameterizedTest(name = "iss 가 {0}")
+	@MethodSource("계약_밖의_iss")
+	@DisplayName("iss 가 계약값이 아니거나 없는 토큰은 인자 해석이 401 A002 로 거부하고 WWW-Authenticate 하나를 싣는다")
+	void iss_가_계약값이_아닌_토큰은_인자_해석이_거부한다(String variant, String path, String issuer) throws Exception {
+		MvcResult result = this.mockMvc.perform(get(path)
+						.header(HttpHeaders.AUTHORIZATION,
+								"Bearer " + TestTokenFactory.tokenIssuedBy(issuer, ACCOUNT_ID, "USER")))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value("A002"))
+				.andExpect(jsonPath("$.error.message").value("유효하지 않은 토큰입니다."))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, INVALID_TOKEN_챌린지))
+				.andReturn();
+
+		assertThat(result.getResolvedException())
+				.as("인자 해석이 거부해야 한다 — 디코더가 거부했다면 디스패치가 없어 비어 있다")
+				.isInstanceOf(BusinessException.class);
+	}
+
+	/**
+	 * 각 줄의 {@code iss}({@code null} 이면 싣지 않는다)와 보낼 경로, 그 줄이 잡는 판정이다. 계약값은
+	 * {@code auth-service} 다 (sp-docs/api-contract.md §6) — 글자가 하나라도 다르면(대소문자·공백도) 계약 위반이다.
+	 * 포함만 보는 판정(예: {@code contains})은 끝 공백 줄과 URL 꼴 줄이 함께 잡는다.
+	 */
+	static Stream<Arguments> 계약_밖의_iss() {
+		return Stream.of(
+				// iss 를 보지 않는 판정
+				Arguments.of("다른 값", "/api/v1/posts/me", "other-issuer"),
+				// 값이 있을 때만 보는 판정
+				Arguments.of("없음", "/api/v1/posts/me", null),
+				// 대소문자를 접어 견주는 판정
+				Arguments.of("대소문자만 다름", "/api/v1/posts/me", "AUTH-SERVICE"),
+				// 다듬어 견주는 판정(예: trim)과 앞부분만 견주는 판정(예: startsWith)
+				Arguments.of("끝 공백", "/api/v1/posts/me", "auth-service "),
+				// 뒷부분만 견주는 판정(예: endsWith). 업무 코드 없이 @CurrentMember 만 받는 프로브 경로로 보내
+				// 판정을 인자 해석이 아닌 업무 핸들러에 둔 구현도 잡는다
+				Arguments.of("URL 꼴", "/test/current-member", "https://auth-service"));
 	}
 
 	/**
